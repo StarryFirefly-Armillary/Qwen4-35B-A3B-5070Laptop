@@ -67,6 +67,7 @@ def build(tier: str) -> dict:
         args += ["--kv-resident", str(kvres), "--kv-grow"]
     args += [
         "--vram-reserve-mib", "512",
+        "--spec", "2",        # 实测：窗口 2 比 6 快 35%（53.9 vs 39.8 tok/s）
         "--suffix-draft", "3",
         "--lookup-max-t", "8",
         "--draft-model", f"{MODELS}/dflash2-selector-q4.pack",
