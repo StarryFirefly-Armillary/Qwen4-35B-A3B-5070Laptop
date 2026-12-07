@@ -61,7 +61,8 @@ def build(tier: str) -> dict:
         "--expert-cache", str(cache),
         "--prefill", "2048",
         "--max-context", str(ctx),
-        "--kv", "int8",
+        # 512K 档 KV 压力最大，k8v4 让每块小 23%：实测长上下文 14.1 -> 17.0 tok/s
+        "--kv", "k8v4" if tier == "512k" else "int8",
     ]
     if kvres:
         args += ["--kv-resident", str(kvres), "--kv-grow"]

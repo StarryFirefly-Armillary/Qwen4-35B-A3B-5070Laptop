@@ -215,7 +215,7 @@ Windows 侧双击 `scripts\start-32k.cmd` 亦可（需先 `set STRATA_API_KEY=..
 全塞显存会 OOM。让 20480 cell/层留在显存、其余溢出到锁页内存后，显存占用与 32K 持平。
 代价是比 32K 慢约 10–15%（两轮同会话配对：−20% 与 −7%，绝对值本身有 ±25% 波动）。
 
-其余共有：`--kv int8`、`--prefill 2048`、**`--spec 2`**（显式写进 profile，服务端就不会再注入默认窗口）、
+其余共有：`--kv`（32K/64K/128K 用 `int8`，**512K 档用 `k8v4`**，见下）、`--prefill 2048`、**`--spec 2`**（显式写进 profile，服务端就不会再注入默认窗口）、
 `--draft-model` DFlash2 selector 包、`--vram-reserve-mib 512`、`--ram-keep-gib 2`、
 `--adapt-every 12 --adapt-swaps 64 --adapt-decay 0.90`、`--vision`。
 
@@ -278,9 +278,24 @@ Windows 侧双击 `scripts\start-32k.cmd` 亦可（需先 `set STRATA_API_KEY=..
 | 32K | 26,065 | **1801 tok/s** | **50.0 tok/s** | 82% | 15.7 s |
 | 64K | 52,000 | 1736 tok/s | 37.2 tok/s | 52% | 31.6 s |
 | 128K | 103,965 | 1690 tok/s | 44.3 tok/s | 88% | 63.1 s |
-| 512K | 231,835 | 1486 tok/s | 16.1 tok/s | 83% | 160.1 s |
+| 512K | 231,835 | 1486 tok/s | 16.1 tok/s（k8v4 后 17.0） | 83% | 160.1 s |
 
 预填充在长 prompt 上远快于短 prompt（后者被固定开销主导）：2.6 万 token 只要 15 秒。
+
+### 512K 档的 KV 压缩（k8v4）
+
+512K 档的瓶颈是 KV 流式：23 万 token 时显存命中率约 82%，每轮约五分之一的 KV 要从锁页内存取。
+把 KV 从 `int8` 换成 `k8v4`（V 压到 4 bit，每 cell 从 10.3 MiB/1K 降到 7.96 MiB/1K）后：
+
+| 512K 档，20.7 万 token | 解码 | 预填充 |
+| --- | ---: | ---: |
+| `--kv int8` | 14.1 tok/s | 1561 tok/s |
+| **`--kv k8v4`** | **17.0 tok/s（+21%）** | 1469 tok/s |
+
+同时试过提高 `--kv-resident` 让更多 KV 留显存，但 512K 档的显存余量只有 929 MiB，
+提到 64K/96K cell 会让专家缓存连启动都挤不下（引擎警告 `requests may stall`），
+解码反而掉到 9.2 / 5.4 tok/s；`--vram-elastic` 也会把缓存自动砍到 576 槽，同样更慢。
+
 KV 流式的显存命中率随上下文下降：64K 为 86.9%、128K 83.7%、512K **79.8%** —— 这是 512K 解码
 掉到 16 tok/s 的主因（每轮约五分之一的 KV 要从锁页内存取）。
 
