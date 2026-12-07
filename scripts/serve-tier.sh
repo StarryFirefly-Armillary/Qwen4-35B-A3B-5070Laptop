@@ -11,7 +11,7 @@ set -euo pipefail
 
 TIER="${1:-}"
 case "$TIER" in
-    32k|64k|128k|512k) ;;
+    32k|64k|128k|262k|512k) ;;
     *) echo "用法: $0 32k|64k|128k|512k"; exit 2 ;;
 esac
 
