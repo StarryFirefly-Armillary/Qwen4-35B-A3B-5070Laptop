@@ -184,8 +184,6 @@ bash ~/qwen4-repo/scripts/setup-wsl.sh
 #   mmproj-BF16.gguf                                      (视觉投影器)
 ```
 
-> 单流下载容易被镜像掐断，推荐 64 MiB 分块 + 并发 + 完成后整体校验 SHA-256。
-
 ### 5. 生成运行包
 
 ```bash
@@ -401,12 +399,10 @@ Strata **0.1.74 Windows 原生版**，MTP `--spec 2` + `mtp-rt-iq4nl`、`--exper
 | 12 | mmproj 有、模型却不认图 | 缺读图器，且引擎参数缺 `--vision` | 编 `terminal/tools/vision/own`，profile 加 `vision` 段 + `--vision` |
 | 13 | 图片请求变慢 | 图片走非 layer-major 预填充（日志 `layer-major off ... an image prompt`） | 设计如此，接受 |
 | 14 | `content` 为空字符串 | 短 `max_tokens` 被 `reasoning_content` 吃光 | `max_tokens ≥ 200`，或渲染 reasoning 字段 |
-| 15 | ModelScope 单流频繁 `curl: (56)` | 镜像掐连接 | 64 MiB 分块 + 并发 + 整体 SHA-256 校验 |
-| 16 | `git clone github.com` 报 `CONNECT ... 502` | 代理拦截 CONNECT 隧道 | 用 `codeload.github.com` 的 tar.gz + `tar xzf` |
-| 17 | 删了 30 GB，磁盘可用没变 | 删除被安全删除钩子接管，文件进了回收站（`rm` 和 `Remove-Item` 都中招） | 清 `$RECYCLE.BIN` 里本项目的条目，勿整体清空 |
-| 18 | 预热阶段速度忽高忽低 | 页缓存 + 自适应层级初始状态 | 每个变体跑两轮，只取第二轮；跨会话不可直接比 |
-| 19 | 任务管理器里 GPU 占用一直是 0%，只看到 CPU 100% | CUDA 计算不计入"3D"引擎的统计；引擎又跑在 WSL 里，Windows 进程列表里根本看不到 `strata` | 用 `nvidia-smi` 看。实测生成期间 GPU 88–95%、CPU 87–97%，**不是显卡闲着** |
-| 20 | 64K 档直接沿用 32K 参数会 OOM | 64K 的 KV 约 720 MB，32K 在 1600 槽时只剩 569 MiB 余量 | 加 `--kv-resident 20480`，让 KV 溢出到锁页内存，显存占用与 32K 持平 |
+| 15 | 删了 30 GB，磁盘可用没变 | 删除被安全删除钩子接管，文件进了回收站（`rm` 和 `Remove-Item` 都中招） | 清 `$RECYCLE.BIN` 里本项目的条目，勿整体清空 |
+| 16 | 预热阶段速度忽高忽低 | 页缓存 + 自适应层级初始状态 | 每个变体跑两轮，只取第二轮；跨会话不可直接比 |
+| 17 | 任务管理器里 GPU 占用一直是 0%，只看到 CPU 100% | CUDA 计算不计入"3D"引擎的统计；引擎又跑在 WSL 里，Windows 进程列表里根本看不到 `strata` | 用 `nvidia-smi` 看。实测生成期间 GPU 88–95%、CPU 87–97%，**不是显卡闲着** |
+| 18 | 64K 档直接沿用 32K 参数会 OOM | 64K 的 KV 约 720 MB，32K 在 1600 槽时只剩 569 MiB 余量 | 加 `--kv-resident 20480`，让 KV 溢出到锁页内存，显存占用与 32K 持平 |
 
 ---
 
