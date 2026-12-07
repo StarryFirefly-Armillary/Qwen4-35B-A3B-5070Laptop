@@ -247,7 +247,45 @@ Windows 侧双击 `scripts\start-32k.cmd` 亦可（需先 `set STRATA_API_KEY=..
 
 ---
 
-## 8. 踩过的坑
+## 8. 与「8 GB / 80 tok/s」那份记录的对比
+
+社区里还有一份公开记录：[wiseaser/qwen4-35b-on-8gb-vram-80toks](https://github.com/wiseaser/qwen4-35b-on-8gb-vram-80toks)，
+硬件是 RTX 3060 8 GB、i5-12490F（**同样没有 AVX-512**）、31.8 GiB，用的是
+Strata **0.1.74 Windows 原生版**，MTP `--spec 2` + `mtp-rt-iq4nl`、`--expert-cache auto`（2014 槽）、
+`--kv int8 --kv-grow`、128K 档、**不启用视觉**、专用推理机（空闲显存仅 150–180 MiB）。
+报告的解码是 68.9–87.1 tok/s，预填充 1483 tok/s。
+
+看起来同样的卡、同样的量化，为什么差一倍？在本机逐项复现后，结论如下（全部为实测，不是推算）：
+
+| 假设 | 结论 | 证据 |
+| --- | --- | --- |
+| 内存不够，专家没全装进 RAM | **否定** | 显存外的专家总共只有 13.55 GiB，14.5 GiB 预算早已全覆盖（日志 `RAM budget 14.50 GiB: 8540 of the 13.55 GiB of experts`）。把 WSL 内存从 22 GB 提到 27 GB，解码反而降到 36 |
+| 专家缓存槽位不够 | **成立，且是主因** | 128K 档 1000 → 1500 槽：40.7 → **58.6 tok/s**（+44%），命中率 56% → 65% |
+| 走 arena 模式（去掉 `--expert-profile`，让 `--kv-grow` 生效） | **本机不可行** | 引擎加载 16.25 GiB 的 expert arena 后显存只剩 2.19 GiB，`cudaMalloc(2.06 GiB) failed`。对方能开 2014 槽，靠的是 0.1.74 更低的显存底噪 |
+| `--expert-cache auto` | **0.1.74 才有的语法** | 0.1.73 只接受数字，传 `auto` 会以 exit 2 打印用法 |
+
+真正卡住的是**视觉与大缓存在 8 GB 上互斥**（128K 档实测）：
+
+| 配置 | 解码 | 显存余量 |
+| --- | ---: | ---: |
+| 视觉常驻 + 1000 槽（本仓库默认） | 40.7 | 1519 MiB |
+| **关视觉 + 1500 槽** | **58.6** | 709 MiB |
+| 视觉常驻 + 1500 槽 | 31.1 | 707 MiB |
+| `vision.elastic: true` + 1500 槽 | 43.9 | 1603 MiB |
+
+最后一行值得说明：弹性视觉（编码器按需启动、空闲 120 秒卸载）确实能同时保住图像能力，
+但引擎为了给它留显存，**会自动把缓存从 1500 砍到 948 槽**，所以收益有限。
+
+**因此那份记录的 68.9 tok/s 以「不启用视觉」为前提。** 本仓库选择保留视觉，
+对应上限约为 32K 档 50 / 128K 档 41 / 512K 档 22 tok/s；放弃视觉则 128K 档可到约 58–59。
+要在保留图像能力的前提下真正超过 70，需要更大的显存。
+
+> 顺带一条来自那份记录的更正：`--max-context` 超过 262144 时的警告，来自 GGUF 里的一个陈旧 key
+> （模型实际 `max_position_embeddings = 1048576`），可以安全忽略。
+
+---
+
+## 9. 踩过的坑
 
 | # | 现象 | 原因 | 解决 |
 | --- | --- | --- | --- |
@@ -272,7 +310,7 @@ Windows 侧双击 `scripts\start-32k.cmd` 亦可（需先 `set STRATA_API_KEY=..
 
 ---
 
-## 9. 已知限制
+## 10. 已知限制
 
 - **8 GB 显存放不下两套**：三档互斥，切换要重启 + 1–3 分钟加载
 - **32K 档加载后仅剩 405 MiB 显存**：再开 GPU 版视觉（约 1.1 GB）会 OOM
@@ -282,7 +320,7 @@ Windows 侧双击 `scripts\start-32k.cmd` 亦可（需先 `set STRATA_API_KEY=..
 
 ---
 
-## 10. 依赖与致谢
+## 11. 依赖与致谢
 
 - 引擎：[saatvik-viniak/Strata](https://github.com/saatvik-viniak/Strata)（固定提交 `18d4670`）
 - 补丁与运行配方：[Sisyphbaous-DT-Project/qwen4-35b-a3b-strata-4070laptop](https://github.com/Sisyphbaous-DT-Project/qwen4-35b-a3b-strata-4070laptop)
@@ -292,7 +330,7 @@ Windows 侧双击 `scripts\start-32k.cmd` 亦可（需先 `set STRATA_API_KEY=..
 
 ---
 
-## 11. 隐私说明
+## 12. 隐私说明
 
 本仓库**不含**任何 API 密钥、端口口令、账户信息或本机绝对路径：
 
