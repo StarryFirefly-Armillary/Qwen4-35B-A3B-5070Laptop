@@ -177,7 +177,7 @@ bash ~/qwen4-repo/scripts/setup-wsl.sh
 ### 4. 下载模型
 
 ```bash
-# 约 30.6 GiB，国内建议 ModelScope（账号级限速约 4 MB/s，加并发无益）
+# 约 30.6 GiB，国内建议 ModelScope
 # 需要以下文件：
 #   weights/unsloth/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-0000{1,2}-of-00002.gguf
 #   weights/RadixArk/model.safetensors + config.json      (DFlash2 草稿器)
