@@ -1,0 +1,18 @@
+# 生成的 profile 含本机绝对路径，不入库；由 profiles/gen-profiles.py 生成
+profiles/run-*.json
+
+# 运行期产物
+runtime/
+*.log
+*.out
+
+# 模型与权重（体积巨大）
+models/
+*.gguf
+*.safetensors
+*.pack
+*.bin
+
+__pycache__/
+*.pyc
+.venv/

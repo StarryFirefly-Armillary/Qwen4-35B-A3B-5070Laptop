@@ -1,0 +1,301 @@
+# Qwen4-35B-A3B on RTX 5070 Laptop (8 GB VRAM)
+
+在 **8 GB 显存**的笔记本上把 **Qwen4-35B-A3B（MoE，总参数 35B、激活 3B）** 跑起来，带 **DFlash2 草稿加速**、**512K 上下文**和**视觉读图**，并给出三档实测参数与踩坑记录。
+
+引擎是 [Strata](https://github.com/saatvik-viniak/Strata)。参考配置来自
+[sisyphbaous-dt-project/qwen4-35b-a3b-strata-4070laptop](https://github.com/Sisyphbaous-DT-Project/qwen4-35b-a3b-strata-4070laptop)，
+本仓库记录的是在**另一套硬件**（Blackwell sm_120 + 无 AVX-512 的 CPU）上重新走通的过程与实测差异。
+
+---
+
+## 1. 成果
+
+| 档位 | 上下文 | 解码（热态） | 草稿接受率 | 定位 |
+| --- | ---: | ---: | ---: | --- |
+| 32K | 32,768 | **45–57 tok/s** | 68–82% | 日常问答、写代码 |
+| 128K | 131,072 | 37–41 tok/s | ~80% | 中型仓库、整本长文档 |
+| 512K | 524,288 | 18–22 tok/s | 66–68% | 超大材料一次塞入 |
+
+其他能力：
+
+- **视觉读图**：CPU 读图器，不占显存，每张图编码数秒
+- **DFlash2 草稿器**：占用 242 MiB 显存，接受率 66–82%
+- **OpenAI / Anthropic 兼容接口**：`/v1/chat/completions`、`/v1/messages`
+
+---
+
+## 2. 硬件与环境
+
+| 项目 | 值 |
+| --- | --- |
+| GPU | NVIDIA RTX 5070 Laptop, 8 GB, **compute capability 12.0 (sm_120)** |
+| CPU | 异构 24 线程（8 P-core + 16 E-core），**无 AVX-512** |
+| 内存 | 31.4 GB |
+| 系统 | Windows 11 + WSL2 (Ubuntu 24.04) |
+| 驱动 | 621.24 |
+| CUDA | 13.2（WSL 专用源） |
+| 引擎 | Strata 0.1.73 源码 + 4 个补丁，`CUDA_ARCH=120` 自编 |
+
+模型：`unsloth/Qwen4-35B-A3B-GGUF` 的 `UD-IQ4_XS`（约 30.6 GiB，两分片）。
+
+---
+
+## 3. 三个关键决策
+
+### 3.1 用 WSL 自编 0.1.73，而不是官方预编译包
+
+官方预编译包（0.1.75.1，`shape: q4_lite`，带 sm_120 架构）能跑通全部推理参数，但**拒绝 Qwen4 的 DFlash2 草稿包**：
+
+```
+dflash2: the pack's shape is not the Flash-Next drafter this engine was written for
+```
+
+原因是该版本把 Flash-Next 草稿器的形状**硬编码**在二进制里，而 Qwen4 的变体（5 层 / hidden 2048 / taps 落在 40 层）不符合。参考仓库当年用
+`strata-qwen4-dflash2-pr-7797` + `qwen4-dflash2-config` 两个**源码补丁**放宽了这个校验——预编译包里没有这两处。
+
+所以：**要用 DFlash2 就必须自己编**。打包格式本身没问题（`DF2P v1`，引擎解析的 12 个 cfg 字段都在），重新打包没用。
+
+### 3.2 放弃 MTP 草稿器
+
+没有补丁时只能退到官方 MTP。实测两条路都不可行：
+
+| 方案 | 显存 | 结果 |
+| --- | ---: | --- |
+| MTP Q8 | 1.87 GiB | 加载完只剩 761 MiB，差 0.34 GiB，**引擎直接丢弃草稿层** |
+| MTP Q2 轻量 | 327 MiB | 装得下，草稿接受率 20.7%，但**解码从 21.4 掉到 9.1 tok/s** |
+
+Q2 版本变慢的原因是：验证窗口一次要算 6 个 token，未命中显存的专家由 CPU 池承担，而**本机 CPU 只有 AVX2**，多行计算的代价被放大，20% 的接受率换不回来。参考机是 AVX-512，所以那边 MTP 是正收益——**同一套参数换了硬件，结论会反过来**。
+
+### 3.3 主力档位是 32K，不是 512K
+
+512K 档要把 5.16 GiB 的 KV 放到锁页内存里，即使是 35 token 的短对话也照占不误——等于白扣 5 GiB 本可以放专家的内存。实测差距：
+
+| 档位 | 专家常驻 | 解码 |
+| --- | ---: | ---: |
+| 512K | 10.5 GiB | 20–22 tok/s |
+| 32K | 14.5 GiB（**零文件读**） | 45–57 tok/s |
+
+**2.4 倍差距**，而代价只是上下文从 512K 降到 32K。在本机这种"显存小、内存中等"的配置上，**内存容量比指令集更决定速度**。
+
+---
+
+## 4. 目录结构
+
+```
+.
+├── README.md
+├── profiles/
+│   ├── gen-profiles.py          # 生成三档 profile（唯一配置源头）
+│   └── example-run-32k.json     # 示例，仅作说明
+└── scripts/
+    ├── serve-tier.sh            # 统一启动入口：serve-tier.sh 32k|128k|512k
+    ├── start-32k.cmd            # Windows 双击入口（转调 WSL）
+    ├── start-128k.cmd
+    ├── start-512k.cmd
+    ├── setup-wsl.sh             # 装依赖 / CUDA / 取源码 / 打补丁 / 编译
+    ├── prepare-models.sh        # GGUF -> trunk / IQ pack / 专家表 / DFlash2 包
+    ├── setup-vision.sh          # 编译 CPU 读图器 + 布置 mmproj
+    └── bench-tier.py            # 参数 A/B 基准
+```
+
+生成的 `profiles/run-*.json` 含本机绝对路径，已在 `.gitignore` 中排除。
+
+**所有脚本都不内置密钥**，`STRATA_API_KEY` 由环境变量传入。
+
+---
+
+## 5. 部署步骤
+
+### 0. 前置
+
+- Windows 11，BIOS/系统已启用虚拟化
+- WSL2 可用（`wsl --install --no-distribution` 后重启）
+- 磁盘：WSL 虚拟磁盘约 47 GB（CUDA 6.7 + 模型 33 + 构建树 2.5 + 系统）
+
+WSL 内存配置（`%USERPROFILE%\.wslconfig`）：
+
+```ini
+[wsl2]
+memory=22GB
+processors=24
+swap=8GB
+swapFile=<DRIVE>:\\WSL\\swap.vhdx
+
+[experimental]
+autoMemoryReclaim=disabled
+sparseVhd=true
+```
+
+> 注：WSL 3.x 不识别 `[wsl2]` 段里的 `autoMemoryReclaim` / `sparseVhd`，会报"未知的键"，要放到 `[experimental]` 段。
+> `autoMemoryReclaim` 必须关掉——否则 mmap 的冷专家页缓存会被当闲置内存回收，每轮换入都要重读磁盘。
+
+### 1. 导入 Ubuntu
+
+```powershell
+wsl --import Ubuntu-24.04 <DRIVE>:\WSL\Ubuntu-24.04 <rootfs.tar.gz> --version 2
+```
+
+rootfs 可从 `https://cloud-images.ubuntu.com/wsl/releases/24.04/current/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz` 下载。
+
+### 2. 验证 GPU 直通
+
+```bash
+wsl -d Ubuntu-24.04 -- nvidia-smi --query-gpu=name,memory.total,compute_cap --format=csv
+# 期望：RTX 5070 Laptop ..., 8151 MiB, 12.0
+```
+
+### 3. 编译引擎
+
+```bash
+git clone <this-repo> ~/qwen4-repo
+bash ~/qwen4-repo/scripts/setup-wsl.sh
+```
+
+会依次：装构建依赖 → 装 CUDA 13.2（wsl-ubuntu 源）→ 克隆 Strata 到固定提交 → 打 4 个补丁 → `CUDA_ARCH=120` 编译。
+
+产出 `~/qwen4-strata/build-q4lite/strata`，应用 `cuobjdump --list-elf` 确认存在 `sm_120.cubin`。
+
+### 4. 下载模型
+
+```bash
+# 约 30.6 GiB，国内建议 ModelScope（账号级限速约 4 MB/s，加并发无益）
+# 需要以下文件：
+#   weights/unsloth/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-0000{1,2}-of-00002.gguf
+#   weights/RadixArk/model.safetensors + config.json      (DFlash2 草稿器)
+#   mmproj-BF16.gguf                                      (视觉投影器)
+```
+
+> 单流下载容易被镜像掐断，推荐 64 MiB 分块 + 并发 + 完成后整体校验 SHA-256。
+
+### 5. 生成运行包
+
+```bash
+export STRATA_ROOT=$HOME/qwen4-strata
+export MODEL_ROOT=$HOME/qwen4-models
+bash ~/qwen4-repo/scripts/prepare-models.sh /path/to/downloads
+```
+
+产出：`trunk-iq4-xs-40.gguf`（19 GB，**专家字节在这里**）、`pack-iq4-xs-40/`（783 MB，索引 + dense）、
+`dflash2-selector-q4.pack`、两份专家热度表。
+
+### 6. 视觉（可选）
+
+```bash
+bash ~/qwen4-repo/scripts/setup-vision.sh /path/to/downloads/mmproj-BF16.gguf
+```
+
+自检输出应为 `READY 2048 own`，stderr 报 `own tower (qwen3vl_merger, 27 layers, width 1152) ... on the CPU`。
+
+### 7. 生成配置并启动
+
+```bash
+python3 ~/qwen4-repo/profiles/gen-profiles.py
+export STRATA_API_KEY=$(openssl rand -hex 16)
+bash ~/qwen4-repo/scripts/serve-tier.sh 32k
+```
+
+Windows 侧双击 `scripts\start-32k.cmd` 亦可（需先 `set STRATA_API_KEY=...`，并设置 `REPO_IN_WSL` 指向 WSL 内仓库路径）。
+
+---
+
+## 6. 三档参数
+
+三档只差三个参数，其余完全一致：
+
+| 参数 | 32K | 128K | 512K | 说明 |
+| --- | ---: | ---: | ---: | --- |
+| `--max-context` | 32768 | 131072 | 524288 | 输入+输出合计上限 |
+| `--kv-resident` | 不设(=0) | 20480 | 20480 | KV 留在显存的 cell 数/层 |
+| `--resident-budget-gib` | 14.5 | 13 | 10.5 | 专家常驻内存预算 |
+| `--expert-cache` | **1700** | 1000 | 1000 | 显存专家槽位（实测结论，见下） |
+
+其余共有：`--kv int8`、`--prefill 2048`、`--spec` 由服务端按草稿器注入、
+`--draft-model` DFlash2 selector 包、`--vram-reserve-mib 512`、`--ram-keep-gib 2`、
+`--adapt-every 12 --adapt-swaps 64 --adapt-decay 0.90`、`--vision`。
+
+### expert-cache 的实测依据
+
+同会话配对（同 prompt、`max_tokens=200`、取第二轮热态）：
+
+| 变体 | 解码 | 命中率 | 显存余 |
+| --- | ---: | ---: | ---: |
+| 32K cache 1000 | 42.9 | 59.6% | 1543 MiB |
+| 32K cache **1700** | **51.1** | **67.9%** | 405 MiB |
+| 32K + `--expert-cache-per-layer` | 51.2 | 65.8% | 439 MiB |
+| 32K + `--adapt-async 1` | 56.2 | 63.0% | 405 MiB |
+| 128K cache 1000 | 39.4 | 55.9% | 1519 MiB |
+| 128K cache 1250 | 37.0 | 55.6% | 1113 MiB |
+| 512K cache 1000 | 18.1 | 54.7% | 929 MiB |
+| 512K cache 1250 | **9.8** | 51.2% | 523 MiB |
+
+结论：**只有 32K 档加缓存有收益（+14~19%）**；128K/512K 加缓存在这两档反而更差，
+因为那两档 KV 走流式、显存余量只有 0.9–1.5 GB，挤掉预填充和验证缓冲。
+`per-layer` 与 `adapt-async` 的差异在噪声范围内，未采纳。
+
+> 注意：**绝对数值在不同会话间波动 20–25%**（受页缓存与自适应层级初始状态影响），
+> 判断优劣要看同会话的配对差值，不要看单次数字。
+
+---
+
+## 7. 实测数据
+
+- **PCIe**：主机→显存 28.6 GB/s（PCIe 5.0 x8）
+- **CPU 专家内核**：引擎自报 `AVX-2`（无 AVX-512 时自动降级）
+- **视觉**：640×400 PNG 约 263 prompt token；预填充 78.5 tok/s、解码 39.1 tok/s
+- **KV 流式**：512K 档 `99.2% of block reads hit VRAM`，溢出部分仅 2.4 MiB/轮
+- **引擎启动**：约 30 秒（读 19 GB 主干 + 铺专家进内存）
+
+---
+
+## 8. 踩过的坑
+
+| # | 现象 | 原因 | 解决 |
+| --- | --- | --- | --- |
+| 1 | `unknown argument: serve` | `serve` 不是子命令 | 正确写法是 `strata --serve ...` |
+| 2 | `the pack's shape is not the Flash-Next drafter` | 0.1.75.1 硬编码 Flash-Next 形状，无 Qwen4 补丁 | 自编 0.1.73 + 4 个补丁 |
+| 3 | 草稿层被静默丢弃，解码腰斩 | `short of GPU memory: ... 3.92 GiB`，8 GB 卡放不下 MTP Q8（1.87 GiB） | 换 DFlash2（242 MiB）；或接受无草稿 |
+| 4 | 引擎 exit 2，日志 `needs --native SHARD1, --spec T (T>=2) and --prefill CHUNK` | native(IQ) pack 必须同时给 `--spec` 与 `--prefill`；服务端只在 dflash2 路径自动注入 `--spec` | profile 里显式写 `--spec 6` |
+| 5 | `--resident-cpu-experts requires --mmap-experts and a static --expert-profile` | 给了常驻预算却没给热度表，引擎走了另一条路径 | 补 `--expert-profile` |
+| 6 | `FileNotFoundError: .../runtime/xxx.log` | server.py 不会创建日志目录 | 启动前 `mkdir -p $MODEL_ROOT/runtime` |
+| 7 | 显存被白占、专家缓存变小 | 512K 档 KV 分流占 5.16 GiB 锁页内存，短对话也照占 | 缩短上下文（32K 档 KV 全进显存） |
+| 8 | `--kv-grow` 看着加了但没生效 | 单卡 + profile 场景引擎主动关闭（日志有明说） | 靠 `--kv-resident` 手动分流 |
+| 9 | Windows 上 `ln -sfn` 建软链不可靠 | 需管理员或退化为复制 10 GB | profile 的 `--ple-gguf` 直指 shard2 原件 |
+| 10 | `objdump` 见 166 个函数含 zmm，担心 SIGILL | AVX-512 内核由 CPUID 派发，源码里本来就有 | 实跑验证不崩即可；`cuobjdump` 确认 sm_120 cubin 才是关键 |
+| 11 | `.wslconfig` 报"未知的键" | WSL 3.x 改了键位置 | `autoMemoryReclaim`/`sparseVhd` 移到 `[experimental]` |
+| 12 | mmproj 有、模型却不认图 | 缺读图器，且引擎参数缺 `--vision` | 编 `terminal/tools/vision/own`，profile 加 `vision` 段 + `--vision` |
+| 13 | 图片请求变慢 | 图片走非 layer-major 预填充（日志 `layer-major off ... an image prompt`） | 设计如此，接受 |
+| 14 | `content` 为空字符串 | 短 `max_tokens` 被 `reasoning_content` 吃光 | `max_tokens ≥ 200`，或渲染 reasoning 字段 |
+| 15 | ModelScope 单流频繁 `curl: (56)` | 镜像掐连接 | 64 MiB 分块 + 并发 + 整体 SHA-256 校验 |
+| 16 | `git clone github.com` 报 `CONNECT ... 502` | 代理拦截 CONNECT 隧道 | 用 `codeload.github.com` 的 tar.gz + `tar xzf` |
+| 17 | 删了 30 GB，磁盘可用没变 | 删除被安全删除钩子接管，文件进了回收站（`rm` 和 `Remove-Item` 都中招） | 清 `$RECYCLE.BIN` 里本项目的条目，勿整体清空 |
+| 18 | 预热阶段速度忽高忽低 | 页缓存 + 自适应层级初始状态 | 每个变体跑两轮，只取第二轮；跨会话不可直接比 |
+
+---
+
+## 9. 已知限制
+
+- **8 GB 显存放不下两套**：三档互斥，切换要重启 + 1–3 分钟加载
+- **32K 档加载后仅剩 405 MiB 显存**：再开 GPU 版视觉（约 1.1 GB）会 OOM
+- **更高精度量化不可行**：`Q5_K_XL`（约 24 GB）/`Q6_K_XL`（约 27 GB）超出 21 GB 的 WSL 内存
+- **不支持 docx/pdf 直读**：接口只接受文本与图片，需先转 Markdown，或把页面渲染成图片走视觉
+- **视觉走 CPU**：编码占用 12 线程，那几秒内解码会略降
+
+---
+
+## 10. 依赖与致谢
+
+- 引擎：[saatvik-viniak/Strata](https://github.com/saatvik-viniak/Strata)（固定提交 `18d4670`）
+- 补丁与运行配方：[Sisyphbaous-DT-Project/qwen4-35b-a3b-strata-4070laptop](https://github.com/Sisyphbaous-DT-Project/qwen4-35b-a3b-strata-4070laptop)
+- 模型权重：[unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)、DFlash2 草稿器来自 `RadixArk/Qwen4-35B-A3B-Dflash2`
+
+补丁文件与专家热度表来自上述参考仓库，本仓库不复制它们，只记录使用方式。模型权重遵循其原始许可。
+
+---
+
+## 11. 隐私说明
+
+本仓库**不含**任何 API 密钥、端口口令、账户信息或本机绝对路径：
+
+- 密钥一律通过 `STRATA_API_KEY` 环境变量传入，脚本中无默认值
+- 路径一律使用 `$HOME` 或 `/path/to` 占位
+- 生成的 `profiles/run-*.json` 含绝对路径，已加入 `.gitignore`

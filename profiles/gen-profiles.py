@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""生成三档运行 profile（32K / 128K / 512K）。
+
+用法：
+    export STRATA_ROOT=$HOME/qwen4-strata
+    export MODEL_ROOT=$HOME/qwen4-models
+    python3 gen-profiles.py
+
+输出：与本脚本同目录的 run-32k.json / run-128k.json / run-512k.json
+
+三个档位只差三个参数（上下文长度、KV 驻留策略、专家常驻预算），其余完全一致。
+expert-cache 的取值是实测结果，见 README 的"实测数据"一节。
+"""
+import json
+import os
+import pathlib
+import sys
+
+STRATA = os.environ.get("STRATA_ROOT", "").rstrip("/")
+MODELS = os.environ.get("MODEL_ROOT", "").rstrip("/")
+if not STRATA or not MODELS:
+    sys.exit("请先导出 STRATA_ROOT 与 MODEL_ROOT")
+
+OUT = pathlib.Path(__file__).resolve().parent
+
+# 与引擎内置数值相关的常量，其余留空走引擎默认
+COMMON_ENV = {
+    "STRATA_NO_ARENA_THP": "1",
+    "STRATA_DF2_HEAD": "native",
+    "STRATA_PREFILL_LAYER_MAJOR": "1",
+    "STRATA_PREFILL_LM_R": "vram",
+    "STRATA_PREFILL_LM_TOKENS": "6144",
+    "STRATA_PREFILL_LM_MARGIN_MIB": "112",
+    "STRATA_PF_FUSED": "0",
+    "STRATA_RESIDENT_PIN": "0",
+    "STRATA_PF_HC_REGION": "1",
+    "STRATA_EMB_REUSE_ACCOUNT": "1",
+    "STRATA_QSA_STAGE_REUSE": "1",
+}
+
+# tier: (max_context, kv_resident 或 None, resident_budget_gib, expert_cache)
+TIERS = {
+    "32k": (32768, None, "14.5", 1700),
+    "128k": (131072, 20480, "13", 1000),
+    "512k": (524288, 20480, "10.5", 1000),
+}
+
+
+def build(tier: str) -> dict:
+    ctx, kvres, budget, cache = TIERS[tier]
+    args = [
+        "--pack", f"{MODELS}/pack-iq4-xs-40",
+        "--native", f"{MODELS}/trunk-iq4-xs-40.gguf",
+        "--native-dense-gguf", f"{MODELS}/trunk-iq4-xs-40.gguf",
+        "--ple-gguf", f"{MODELS}/weights/unsloth/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
+        "--ple-io", "mmap",
+        "--expert-profile", f"{MODELS}/expert-profile-iq4.bin",
+        "--expert-cache", str(cache),
+        "--prefill", "2048",
+        "--max-context", str(ctx),
+        "--kv", "int8",
+    ]
+    if kvres:
+        args += ["--kv-resident", str(kvres), "--kv-grow"]
+    args += [
+        "--vram-reserve-mib", "512",
+        "--suffix-draft", "3",
+        "--lookup-max-t", "8",
+        "--draft-model", f"{MODELS}/dflash2-selector-q4.pack",
+        "--draft-conf", "0.55",
+        "--prompt-cache-tail",
+        "--ram-keep-gib", "2",
+        "--resident-budget-gib", budget,
+        "--adapt-every", "12",
+        "--adapt-swaps", "64",
+        "--adapt-decay", "0.90",
+        "--vision",
+    ]
+    return {
+        "exe": f"{STRATA}/build-q4lite/strata",
+        "args": args,
+        "gpu": [0],
+        "host": "127.0.0.1",
+        "port": 18086,
+        "env": COMMON_ENV,
+        "tokenizer": f"{MODELS}/pack-iq4-xs-40/tokenizer",
+        "drafting": "dflash2",
+        "log": f"{MODELS}/runtime/serve-{tier}.log",
+        "model_name": f"Qwen4-35B-A3B-UD-IQ4_XS-DFlash2-{tier.upper()}",
+        "dflash2": {
+            "pack": f"{MODELS}/dflash2-selector-q4.pack",
+            "family": "qwen4",
+            "tap": "block-input",
+        },
+        "vision": {
+            "exe": f"{STRATA}/build-vision/strata-vision-own",
+            "mmproj": f"{MODELS}/vision/mmproj-BF16.gguf",
+            "model": f"{MODELS}/trunk-iq4-xs-40.gguf",
+            "threads": 12,
+        },
+        "backend": "cuda",
+    }
+
+
+def main() -> None:
+    for tier in TIERS:
+        cfg = build(tier)
+        path = OUT / f"run-{tier}.json"
+        path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        ctx, kvres, budget, cache = TIERS[tier]
+        print(f"{path.name}: context={ctx:,} kv_resident={kvres or 0} "
+              f"resident={budget}GiB expert_cache={cache} args={len(cfg['args'])}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,60 @@
+{
+  "_comment": "示例 profile。真实文件由 profiles/gen-profiles.py 按本机路径生成，不要直接改这个文件。",
+  "exe": "/path/to/strata/build-q4lite/strata",
+  "args": [
+    "--pack", "/path/to/models/pack-iq4-xs-40",
+    "--native", "/path/to/models/trunk-iq4-xs-40.gguf",
+    "--native-dense-gguf", "/path/to/models/trunk-iq4-xs-40.gguf",
+    "--ple-gguf", "/path/to/models/weights/unsloth/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
+    "--ple-io", "mmap",
+    "--expert-profile", "/path/to/models/expert-profile-iq4.bin",
+    "--expert-cache", "1700",
+    "--prefill", "2048",
+    "--max-context", "32768",
+    "--kv", "int8",
+    "--vram-reserve-mib", "512",
+    "--suffix-draft", "3",
+    "--lookup-max-t", "8",
+    "--draft-model", "/path/to/models/dflash2-selector-q4.pack",
+    "--draft-conf", "0.55",
+    "--prompt-cache-tail",
+    "--ram-keep-gib", "2",
+    "--resident-budget-gib", "14.5",
+    "--adapt-every", "12",
+    "--adapt-swaps", "64",
+    "--adapt-decay", "0.90",
+    "--vision"
+  ],
+  "gpu": [0],
+  "host": "127.0.0.1",
+  "port": 18086,
+  "env": {
+    "STRATA_NO_ARENA_THP": "1",
+    "STRATA_DF2_HEAD": "native",
+    "STRATA_PREFILL_LAYER_MAJOR": "1",
+    "STRATA_PREFILL_LM_R": "vram",
+    "STRATA_PREFILL_LM_TOKENS": "6144",
+    "STRATA_PREFILL_LM_MARGIN_MIB": "112",
+    "STRATA_PF_FUSED": "0",
+    "STRATA_RESIDENT_PIN": "0",
+    "STRATA_PF_HC_REGION": "1",
+    "STRATA_EMB_REUSE_ACCOUNT": "1",
+    "STRATA_QSA_STAGE_REUSE": "1"
+  },
+  "tokenizer": "/path/to/models/pack-iq4-xs-40/tokenizer",
+  "drafting": "dflash2",
+  "log": "/path/to/models/runtime/serve-32k.log",
+  "model_name": "Qwen4-35B-A3B-UD-IQ4_XS-DFlash2-32K",
+  "dflash2": {
+    "pack": "/path/to/models/dflash2-selector-q4.pack",
+    "family": "qwen4",
+    "tap": "block-input"
+  },
+  "vision": {
+    "exe": "/path/to/strata/build-vision/strata-vision-own",
+    "mmproj": "/path/to/models/vision/mmproj-BF16.gguf",
+    "model": "/path/to/models/trunk-iq4-xs-40.gguf",
+    "threads": 12
+  },
+  "backend": "cuda"
+}

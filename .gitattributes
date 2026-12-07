@@ -1,0 +1,11 @@
+# 保证 shell 脚本在 Linux/WSL 下可执行（CRLF 会导致 bad interpreter）
+*.sh text eol=lf
+*.py text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+
+# Windows 批处理必须是 CRLF
+*.cmd text eol=crlf
+*.bat text eol=crlf
