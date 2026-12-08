@@ -249,6 +249,22 @@ Windows 侧双击 `scripts\start-32k.cmd` 亦可（需先 `set STRATA_API_KEY=..
 `--draft-model` DFlash2 selector 包、`--vram-reserve-mib 512`、`--ram-keep-gib 2`、
 `--adapt-every 12 --adapt-swaps 64 --adapt-decay 0.90`、`--vision`。
 
+### 预填充的 CPU 份额：`STRATA_PREFILL_CPU_SHARE_NT=32`
+
+预填充时 GPU 从内存流专家，22 个 CPU worker 大多闲着。引擎默认只把「≤8 token 的专家」交给 CPU，
+放宽到 32 后 CPU 承担更多，实测（18.9K token 的 prompt）：
+
+| 设置 | 预填充 | 首 token | 输出 |
+| --- | ---: | ---: | --- |
+| 默认（NT=8） | 1536 tok/s | 12.3 s | 基线 |
+| **`STRATA_PREFILL_CPU_SHARE_NT=32`** | **1837 tok/s（+20%）** | **10.3 s（−16%）** | 逐字一致 |
+| 再加 `STRATA_PREFILL_CPU_SHARE_MAX=6144` | 1495 tok/s | 12.7 s | 一致（**叠加反而抵消**） |
+
+所以只设 NT=32，不要动 MAX。解码速度不受影响（波动范围内）。
+
+另附两个已验证「保持原样」的项：`STRATA_PF_FUSED=0` 是对的（打开融合预填充后 1421 → 1285–1324，慢 6–10%）；
+`STRATA_SM120_PERF` 在 0.1.73 已默认生效（不设即为开），无需显式指定。
+
 ### 草稿窗口 `--spec` 的实测依据
 
 32K 档，同会话，同 prompt，各跑两轮取热态：
@@ -305,7 +321,7 @@ Windows 侧双击 `scripts\start-32k.cmd` 亦可（需先 `set STRATA_API_KEY=..
 
 | 档 | 实际 prompt | 预填充 | 解码 | 草稿接受 | 端到端 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 32K | 26,065 | **1801 tok/s** | **50.0 tok/s** | 82% | 15.7 s |
+| 32K | 26,065 | **1801 tok/s**（NT=32 后约 1837） | **50.0 tok/s** | 82% | 15.7 s |
 | 64K | 52,000 | 1736 tok/s | 37.2 tok/s | 52% | 31.6 s |
 | 128K | 103,965 | 1690 tok/s | 44.3 tok/s | 88% | 63.1 s |
 | 262K | 189,163 | 1642 tok/s | **36.3 tok/s**（int8，检索 5/5） | — | — |

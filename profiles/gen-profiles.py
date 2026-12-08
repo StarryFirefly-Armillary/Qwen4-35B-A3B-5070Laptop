@@ -36,6 +36,9 @@ COMMON_ENV = {
     "STRATA_PF_HC_REGION": "1",
     "STRATA_EMB_REUSE_ACCOUNT": "1",
     "STRATA_QSA_STAGE_REUSE": "1",
+    # 长 prompt 预填充提速：默认只让"≤8 token 的专家"走 CPU，放宽到 32
+    # 实测 18.9K token 预填充 1536 -> 1823 tok/s，首 token 12.3 -> 10.4 s，输出逐字一致
+    "STRATA_PREFILL_CPU_SHARE_NT": "32",
 }
 
 # tier: (max_context, kv_resident 或 None, resident_budget_gib, expert_cache)
