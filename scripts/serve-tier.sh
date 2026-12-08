@@ -25,10 +25,10 @@ PORT="${PORT:-18086}"
 : "${STRATA_API_KEY:?请先导出 STRATA_API_KEY（本脚本不内置密钥）}"
 
 PROFILE="$PROFILE_DIR/run-${TIER}.json"
-ENGINE="$STRATA_ROOT/build-q4lite/strata"
+ENGINE="${STRATA_ENGINE:-$HOME/qwen4-engine/0.1.76/strata}"
 SERVER="$STRATA_ROOT/terminal/serve/server.py"
 
-[ -x "$ENGINE" ] || { echo "引擎未构建: $ENGINE"; exit 1; }
+[ -x "$ENGINE" ] || { echo "引擎缺失: $ENGINE（或用 STRATA_ENGINE 指定）"; exit 1; }
 [ -f "$PROFILE" ] || { echo "profile 缺失: $PROFILE（先跑 profiles/gen-profiles.py）"; exit 1; }
 [ -f "$MODEL_ROOT/dflash2-selector-q4.pack" ] || { echo "DFlash2 包缺失: $MODEL_ROOT/dflash2-selector-q4.pack"; exit 1; }
 mkdir -p "$MODEL_ROOT/runtime"
