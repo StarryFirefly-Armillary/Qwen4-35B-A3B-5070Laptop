@@ -72,7 +72,10 @@ def build(tier: str) -> dict:
         "--prefill", "2048",
         "--max-context", str(ctx),
         # 512K 档 KV 压力最大，k8v4 让每块小 23%：实测长上下文 14.1 -> 17.0 tok/s
-        "--kv", "k8v4" if tier == "512k" else "int8",
+        # 512K 档 KV 对半砍（q4_0，Hadamard 旋转 4-bit）：KV 在显存和锁页内存里都减半，
+        # 多出来的页面缓存能放更多专家。实测 230K 上下文：解码中位 25 -> 47，预填充 1471 -> 1535。
+        # 10 针（含 5 个六位数字）10/10，与 k8v4 一致。262K 及以下预填充代价更大，保持 int8。
+        "--kv", "q4_0" if tier == "512k" else "int8",
     ]
     if kvres:
         args += ["--kv-resident", str(kvres), "--kv-grow"]
