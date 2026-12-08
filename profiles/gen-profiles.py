@@ -29,15 +29,18 @@ COMMON_ENV = {
     "STRATA_DF2_HEAD": "native",
     "STRATA_PREFILL_LAYER_MAJOR": "1",
     "STRATA_PREFILL_LM_R": "vram",
-    "STRATA_PREFILL_LM_TOKENS": "6144",
+    # 分层预填充的超级块：一次过层的 token 数。块越大，同一批专家只需从 RAM/SSD 流一次，
+    # 减少重复搬运。实测 23 万 token 预填充 6144 -> 16384：1518 -> 2028 tok/s（+34%），
+    # 64K +17%、128K +31%、262K +23%，显存占用不变，解码不受影响。
+    "STRATA_PREFILL_LM_TOKENS": "16384",
     "STRATA_PREFILL_LM_MARGIN_MIB": "112",
     "STRATA_PF_FUSED": "0",
     "STRATA_RESIDENT_PIN": "0",
     "STRATA_PF_HC_REGION": "1",
     "STRATA_EMB_REUSE_ACCOUNT": "1",
     "STRATA_QSA_STAGE_REUSE": "1",
-    # 长 prompt 预填充提速：默认只让"≤8 token 的专家"走 CPU，放宽到 32
-    # 实测 18.9K token 预填充 1536 -> 1823 tok/s，首 token 12.3 -> 10.4 s，输出逐字一致
+    # 0.1.73 上这个参数能 +20%（1536 -> 1823）；0.1.76 分层预填充路径下实测无效
+    # （NT=8 与 NT=32 在 32K/512K 两档都是 1327-1536 无规律），保留只为回滚兼容。
     "STRATA_PREFILL_CPU_SHARE_NT": "32",
     # 混合 P/E 核（8P+16E）上，"静态行切片 + L3 预取"同时开会互相拖累：
     # 快核等慢核，实测解码 66-80 -> 86-102 tok/s（+31%），检索仍 5/5。
