@@ -39,6 +39,11 @@ COMMON_ENV = {
     # 长 prompt 预填充提速：默认只让"≤8 token 的专家"走 CPU，放宽到 32
     # 实测 18.9K token 预填充 1536 -> 1823 tok/s，首 token 12.3 -> 10.4 s，输出逐字一致
     "STRATA_PREFILL_CPU_SHARE_NT": "32",
+    # 混合 P/E 核（8P+16E）上，"静态行切片 + L3 预取"同时开会互相拖累：
+    # 快核等慢核，实测解码 66-80 -> 86-102 tok/s（+31%），检索仍 5/5。
+    # 上游 PR #8693 让 STATIC=0 与 L3_PF=1 可以共存；官方 0.1.76 尚未合并，这里两个都关。
+    "STRATA_POOL_STATIC": "0",
+    "STRATA_L3_PF": "0",
 }
 
 # tier: (max_context, kv_resident 或 None, resident_budget_gib, expert_cache)
