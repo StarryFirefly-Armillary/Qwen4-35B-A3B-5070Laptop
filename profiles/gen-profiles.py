@@ -73,10 +73,12 @@ def build(tier: str) -> dict:
         args += ["--kv-resident", str(kvres), "--kv-grow"]
     args += [
         "--vram-reserve-mib", "512",
-        "--spec", "2",        # 实测：窗口 2 比 6 快 35%（53.9 vs 39.8 tok/s）
+        "--spec", "4",        # 0.1.76 上窗口 4 最快（19K: 113 vs spec2 的 96）；0.1.73 上则是 2 最快
         "--suffix-draft", "3",
         "--lookup-max-t", "8",
         "--draft-model", f"{MODELS}/dflash2-selector-q4.pack",
+        # 0.1.76 的 dflash2 必须要草稿词表（0.1.73 不需要）
+        "--mtp-draft-vocab", f"{STRATA}/terminal/data/draft_vocab.bin",
         "--draft-conf", "0.55",
         "--prompt-cache-tail",
         "--ram-keep-gib", "2",
@@ -87,7 +89,7 @@ def build(tier: str) -> dict:
         "--vision",
     ]
     return {
-        "exe": f"{STRATA}/build-q4lite/strata",
+        "exe": f"{ENGINE}/strata",
         "args": args,
         "gpu": [0],
         "host": "127.0.0.1",
@@ -103,7 +105,7 @@ def build(tier: str) -> dict:
             "tap": "block-input",
         },
         "vision": {
-            "exe": f"{STRATA}/build-vision/strata-vision-own",
+            "exe": f"{ENGINE}/strata-vision",
             "mmproj": f"{MODELS}/vision/mmproj-BF16.gguf",
             "model": f"{MODELS}/trunk-iq4-xs-40.gguf",
             "threads": 12,
