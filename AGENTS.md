@@ -380,26 +380,38 @@ strata serve: conversation cache off: not enough free RAM to park conversations
 ```
 
 其中 `reasoning` 只从消息的 `reasoning_content`（或 `reasoning`）字段取，**没有该字段就是空串**。
-所以"只回传 content"时，模板写出的是一个**空 think 块**，比原始序列短掉整段 reasoning——
-引擎前缀对不上，退回 turn checkpoint，那几十个 token 重新 prefill，浮点路径变了，贪心也可能翻 token。
+所以"只回传 content"时，模板写出的是一个**空 think 块**，比原始序列短掉整段 reasoning（16K 对话实测 29 token）——
+引擎前缀对不上，退回 turn checkpoint、那几十个 token 重新 prefill，或者干脆全量重读。
 
 16K 对话三方实测（第 3 轮的消息内容相同，只改 assistant 那条怎么带）：
 
-| assistant 回传方式 | 第 3 轮 prompt | reused | 实际读 | 与全量重读比 |
+| assistant 回传方式 | 第 3 轮 prompt | reused | 实际读 | 结果 |
 | --- | ---: | ---: | ---: | --- |
-| 只 `content`（大多数 agent 框架的默认） | 16022 | 15987 | 35 | 会漂移，且同路径两次都能不同 |
-| `content` + `reasoning_content` 字段 | 16037 | **16016** | 21 | **逐字相同**（`f913bb5cdc85`/234） |
+| 只 `content`（多数 agent 框架的默认） | 16022 | 15987 或 0 | 35 或 16022 | 思考变长：138 → 426 字；预算紧时正文写不出来 |
+| `content` + `reasoning_content` 字段 | 16037 | **16016** | 21 | 与全量重读**逐字相同**（`f913bb5cdc85`/234） |
 | 请求带 `reasoning_effort: "off"` | 16023 | **16001** | 22 | 输出本身没有 reasoning，天然对齐 |
+
+**这里有个容易误判的地方（我自己先判错过一次）**：strip 造成的差异不是"浮点路径变了、贪心翻了 token"，
+而是**思考长度变了**。同一个第 3 轮问题，正文都是 `雪松-4820`：
+
+| 配置 | reused | reasoning | 正文 | `max_tokens=80` 时 |
+| --- | ---: | ---: | --- | --- |
+| 会话缓存开（2048），strip | 15987 | 138 字 | `雪松-4820` | 3/3 正常 |
+| 会话缓存关，strip | 0（全量重读） | 426 字 | `雪松-4820` | 2/2 正文为空（被 80 token 吃掉） |
+
+所以 strip 的真实代价是"同样的问题，思考长度不稳定（229 / 232 / 426 都出现过），短预算下会被截断"，
+不是答案错。要消除它，只有让前缀与生成时一致。
 
 三条可落地的做法，按推荐顺序：
 
 1. **客户端把 reasoning 一起存、一起回传**（根治）。OpenAI 兼容层上就是多一个字段：
-   `{"role":"assistant","content": c, "reasoning_content": r}`。模板认这个字段，前缀长度与生成时一致。
+   `{"role":"assistant","content": c, "reasoning_content": r}`。模板认这个字段，前缀长度与生成时一致，
+   而且 restore 与全量重读逐字相同。
 2. **不需要思考链就关掉**：请求带 `reasoning_effort: "off"`，或 `chat_template_kwargs: {"enable_thinking": false}`。
    注意二者不能与 `high`/`low` 同时给（模板会直接 raise）。适合评测、回归这类要逐字复现的场合。
-3. **必须 strip 时，别再指望 temperature=0 逐字复现**。`--conversation-cache-rewind-keep N` 只能做到
-   "客户端少回传 ≤N 个 token 时不 park 这个会话"，避免不完整分支顶掉好快照；它不修复对齐，
-   该 rewind 还是 rewind。要严格复现只能走第 1 或第 2 条。
+3. **必须 strip 时，接受"思考长度会变"**。`--conversation-cache-rewind-keep N` 只能做到
+   "客户端少回传 ≤N 个 token 时不 park 这个会话"，避免不完整分支顶掉好快照；它不修复对齐。
+   实测开了会话缓存（4.10）反而能让这一场景稳定：3/3 同一个 hash，思考也从 426 字收到 138 字。
 
 不要用 `preserve_thinking=false` 来代替第 1 条：它会把最后一个 user turn 之前的历史 reasoning 全抹掉，
 前缀反而更短，同样触发 rewind。
