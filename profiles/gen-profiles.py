@@ -71,6 +71,14 @@ TIERS = {
 KV = {"32k": "k8v4", "64k": "k8v4", "128k": "int8", "262k": "k8v4", "512k": "q4_0"}
 SPEC = {"32k": "6", "64k": "6", "128k": "6", "262k": "6", "512k": "4"}
 
+# 32K 关掉自适应换专家：缓存 1600/10240 只覆盖 15.6%，搬运比命中更贵。
+# 两次电池 111.3/110.65 -> 118.6/116.35（+5.2~6.6%），指纹与 base 相同；
+# 64K 持平、128K -5.9%、262K -7.0%，所以只给 32K。
+ADAPT = {"32k": "0", "64k": "12", "128k": "12", "262k": "12", "512k": "12"}
+
+# 32K 加查表链：MTP 草稿后补最多 4 个查表草稿，窗口到 8。两次电池 +7.2%/+7.1%，指纹相同。
+LOOKUP_CHAIN = {"32k"}
+
 # 分档专用环境变量，与 COMMON_ENV 合并（同名覆盖）
 _CPU_POOL_ON_E = {"STRATA_POOL_CORES": "8-23"}
 TIER_ENV = {
@@ -117,6 +125,7 @@ def build(tier: str) -> dict:
         "--spec", SPEC[tier],
         "--suffix-draft", "3",
         "--lookup-max-t", "8",
+        *(["--lookup-chain", "4"] if tier in LOOKUP_CHAIN else []),
         "--draft-model", f"{MODELS}/dflash2-selector-q4.pack",
         # 0.1.76 的 dflash2 必须要草稿词表（0.1.73 不需要）
         "--mtp-draft-vocab", f"{STRATA}/terminal/data/draft_vocab.bin",
@@ -124,7 +133,7 @@ def build(tier: str) -> dict:
         "--prompt-cache-tail",
         "--ram-keep-gib", "2",
         "--resident-budget-gib", budget,
-        "--adapt-every", "12",
+        "--adapt-every", ADAPT[tier],
         "--adapt-swaps", "64",
         "--adapt-decay", "0.90",
         "--vision",
