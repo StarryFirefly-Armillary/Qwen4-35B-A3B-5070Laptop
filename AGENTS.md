@@ -371,6 +371,39 @@ strata serve: conversation cache off: not enough free RAM to park conversations
 其他四档不开：64K 会话 park 一次要 ~2.5 GB KV（32K 是 284 MB 的 4 倍多），2048 装不下只会
 `skip parking`，白白占预算。
 
+#### 4.10.1 客户端回传方式，决定多轮能不能复现
+
+模板对每条 assistant 历史渲染的是
+
+```
+'<|im_start|>assistant\n' + ' thinking' + reasoning + '</think>' + content
+```
+
+其中 `reasoning` 只从消息的 `reasoning_content`（或 `reasoning`）字段取，**没有该字段就是空串**。
+所以"只回传 content"时，模板写出的是一个**空 think 块**，比原始序列短掉整段 reasoning——
+引擎前缀对不上，退回 turn checkpoint，那几十个 token 重新 prefill，浮点路径变了，贪心也可能翻 token。
+
+16K 对话三方实测（第 3 轮的消息内容相同，只改 assistant 那条怎么带）：
+
+| assistant 回传方式 | 第 3 轮 prompt | reused | 实际读 | 与全量重读比 |
+| --- | ---: | ---: | ---: | --- |
+| 只 `content`（大多数 agent 框架的默认） | 16022 | 15987 | 35 | 会漂移，且同路径两次都能不同 |
+| `content` + `reasoning_content` 字段 | 16037 | **16016** | 21 | **逐字相同**（`f913bb5cdc85`/234） |
+| 请求带 `reasoning_effort: "off"` | 16023 | **16001** | 22 | 输出本身没有 reasoning，天然对齐 |
+
+三条可落地的做法，按推荐顺序：
+
+1. **客户端把 reasoning 一起存、一起回传**（根治）。OpenAI 兼容层上就是多一个字段：
+   `{"role":"assistant","content": c, "reasoning_content": r}`。模板认这个字段，前缀长度与生成时一致。
+2. **不需要思考链就关掉**：请求带 `reasoning_effort: "off"`，或 `chat_template_kwargs: {"enable_thinking": false}`。
+   注意二者不能与 `high`/`low` 同时给（模板会直接 raise）。适合评测、回归这类要逐字复现的场合。
+3. **必须 strip 时，别再指望 temperature=0 逐字复现**。`--conversation-cache-rewind-keep N` 只能做到
+   "客户端少回传 ≤N 个 token 时不 park 这个会话"，避免不完整分支顶掉好快照；它不修复对齐，
+   该 rewind 还是 rewind。要严格复现只能走第 1 或第 2 条。
+
+不要用 `preserve_thinking=false` 来代替第 1 条：它会把最后一个 user turn 之前的历史 reasoning 全抹掉，
+前缀反而更短，同样触发 rewind。
+
 ---
 
 ## 5. 已否决清单（带数字，避免重复尝试）
