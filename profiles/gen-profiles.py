@@ -79,6 +79,16 @@ ADAPT = {"32k": "0", "64k": "12", "128k": "12", "262k": "12", "512k": "12"}
 # 32K 加查表链：MTP 草稿后补最多 4 个查表草稿，窗口到 8。两次电池 +7.2%/+7.1%，指纹相同。
 LOOKUP_CHAIN = {"32k"}
 
+# 32K 显式打开会话缓存（--conversation-cache-mib 2048）。默认按空闲 RAM 自动判定，
+# 本机判成 off（conversation cache off: not enough free RAM to park conversations），
+# 于是会话切走再切回要全量重读：16K 对话 A→B→A，reused=0、TTFT 7.6/8.1 s。
+# 显式 2048 后一个 16K 会话 park 约 284 MB，切回 restored 15987 token 只用 22–35 ms，
+# TTFT 7.6 s -> 0.35 s（−95%），稳态预填充与解码不变。
+# 精度：客户端完整回传（含 reasoning）时 restore 与全量重读 4/4 逐字相同；
+# 客户端 strip reasoning 时多轮本来就不复现（不开缓存同样两次跑出不同答案）。
+# 其他档不开：64K 会话 park 一次要 ~2.5 GB KV，2048 装不下只会 skip parking。
+CONV_CACHE = {"32k": "2048"}
+
 # 分档专用环境变量，与 COMMON_ENV 合并（同名覆盖）
 _CPU_POOL_ON_E = {"STRATA_POOL_CORES": "8-23"}
 TIER_ENV = {
@@ -131,6 +141,7 @@ def build(tier: str) -> dict:
         "--mtp-draft-vocab", f"{STRATA}/terminal/data/draft_vocab.bin",
         "--draft-conf", "0.55",
         "--prompt-cache-tail",
+        *(["--conversation-cache-mib", CONV_CACHE[tier]] if tier in CONV_CACHE else []),
         "--ram-keep-gib", "2",
         "--resident-budget-gib", budget,
         "--adapt-every", ADAPT[tier],

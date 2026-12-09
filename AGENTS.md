@@ -103,6 +103,8 @@ TIER_ENV = {tier: {...}}   # 按档覆盖 COMMON_ENV，必须用 {**COMMON_ENV, 
 | `bench-prec.py` | 10 针精度（`bench-prec.py 32k:int8 32k:k8v4`） | — |
 | `bench-long.py` / `bench-steady.py` | 长答 vs 短答对照、口径验证 | — |
 | `screen.py` | 多配置交替 A/B、多轮取中位 | `--tier --rounds --configs`，每项可带 `env`/`kv`/`args`/`exe`/`unset` |
+| `bench-turn.py` | 多轮体感：同会话逐轮追加（`mode=turn`）或 A→B→A 会话切换（`mode=switch`），量每轮 TTFT 与 `reused` 前缀 | 同上，另加 `mode` |
+| `t-verify.py` | restore vs 全量重读的逐字比对（精度底线）；`FULL=1` 回传含 reasoning，默认 strip | `ARM` `ADD` `FULL` |
 
 `MIG_ARGS` 只改**已有参数的值**（`--resident-budget-gib=15`），`MIG_ADD` 是追加新参数。
 
@@ -334,6 +336,43 @@ budget 16: file tier reads unbuffered        (16.0 GiB to be taken, 0.2 GiB read
 
 ---
 
+### 4.10 32K 档：显式打开会话缓存（2026-12-09）
+
+`--conversation-cache-mib` 不设时是"按空闲 RAM 自动判定"，本机 22 GB 框里判成**关闭**：
+
+```
+strata serve: conversation cache off: not enough free RAM to park conversations
+```
+
+这意味着**会话切走再切回要全量重读**。同会话逐轮追加不受影响（走主会话 checkpoint，
+16K 对话第 2/3 轮 TTFT 只有 0.24/0.22 s），但 agent 多任务并行、切回旧对话时是全量。
+16K 对话 A→B→A 的实测（strip reasoning 客户端，最坏情况）：
+
+| 臂 | 第 1 轮 A | 第 2 轮 B | 第 3 轮切回 A |
+| --- | ---: | ---: | ---: |
+| 不开（默认） | 8.8 / 10.1 s | 7.5 / 7.5 s | **7.6 / 8.1 s**（reused=0） |
+| `2048` | 9.9 / 8.3 s | 7.6 / 7.4 s | **0.40 / 0.47 s**（reused 15987） |
+| `4096` | 10.9 / 10.5 s | 7.5 / 8.0 s | **0.37 / 0.33 s**（reused 15987） |
+
+- 一个 16K 会话 park 约 **284 MB**、耗时 44–174 ms；切回 `restored 15987 tokens (checkpoint)` 只 22–35 ms。
+- **稳态不受影响**：三臂的第 1 轮预填充 9.4 / 9.1 / 10.7 s 在噪声内，解码同在 100–109。
+- 4096 与 2048 的切回差距（0.35 对 0.44 s）已在噪声内，取小的那个，省下的 RAM 留给页缓存。
+
+**精度验证（这是底线，必须照这个方法做）**：同一份第 3 轮 prompt，一条走 restore、一条走全量重读，
+比全文而不是比 tok/s。客户端**完整回传**（assistant 内容含 reasoning）时，四组全 `IDENTICAL`
+（`be533a010250`/100 字，restore 与重读各跑两轮）。
+
+客户端 **strip reasoning**（只回传 content）时会出现差异，但**这不是 restore 造成的**：
+同一条重读路径跑两次也不一致（`5c3c6e68a573`/232 vs `f12221c4b10d`/145）。原因是 strip 掉 reasoning
+后前缀短于引擎记录的序列，要 rewind 到 turn checkpoint，浮点路径每次都不同。
+结论：**restore 比特等价的前提是前端原样回传 assistant 消息**；strip reasoning 的客户端本身
+在 temperature=0 下就不可复现，与开不开缓存无关。
+
+其他四档不开：64K 会话 park 一次要 ~2.5 GB KV（32K 是 284 MB 的 4 倍多），2048 装不下只会
+`skip parking`，白白占预算。
+
+---
+
 ## 5. 已否决清单（带数字，避免重复尝试）
 
 ### 5.1 上游 PR
@@ -419,6 +458,25 @@ CPU 预填充共享**，且借出槽从 533 涨到 ~1066（`0/533` 本来就没�
   48 SM）本来保留 MMQ，因为融合在 20K prompt 上慢 4.7%。所以 #8953 里"≥3072 走融合内核"的说法对这台机器
   不成立，`--prefill 4096` 的理由只剩"减少 chunk 边界"。
 
+### 5.5 2026-12-09 第三轮：缩池核数（想降 worker，否决）
+
+上游文档那句 *"On CPUs with efficiency cores, fewer can be faster"* 有个前提：worker 压在 P 核上互相抢
+L2 才会慢。**本机 0.1.77 里没有 `--pool-workers` 参数，也没有 `STRATA_POOL_WORKERS`**（二进制里池相关
+只有 `STRATA_POOL_{CORES,DEP,SPIN_US,STATIC,TRACE,UMWAIT}`），worker 数恒等于池核数，
+所以"降 worker"只能靠缩小 `STRATA_POOL_CORES` 的区间。
+
+32K 档交替两轮（26K prompt，三臂 md5 全为 `acc64746dfad`/131 字，确认只挪线程不改数值）：
+
+| 池核 | worker | decode（两轮） | 中位 | 判定 |
+| --- | ---: | --- | ---: | --- |
+| `8-23` | 16 | 103.9 / 112.2 | **108.05** | 现行 |
+| `8-21` | 14 | 97.5 / 98.5 | 98.0 | −9.3% |
+| `8-19` | 12 | 95.0 / 104.1 | 99.55 | −7.9% |
+
+池已经整体在 16 个 E 核上、一对一铺满，缩核只是少人手，每 worker 的专家份额反而变大。
+**16 就是这条线的上限，不要再缩。**（同理，`--host-core last` 在 WSL2 里也是空转：引擎看不见 P/E 核，
+中断在 Windows 侧，见 4.7。）
+
 ---
 
 ## 6. 引擎迁移记录
@@ -480,7 +538,10 @@ CPU 预填充共享**，且借出槽从 533 涨到 ~1066（`0/533` 本来就没�
    `session is up (engine 0.1.77)` 和 `your --pool-cores list`，`/proc/<pid>/exe` 指向 0.1.77。
 3. **交替 A/B 多轮**：`screen.py --tier 262k --rounds 4 --configs ...`，或手写 `battery-*.sh`。
 4. **精度**：`bench-prec.py <tier>:<kv>` 应 10/10；5 针检索应 5/5；`ans_md5` 对比是否逐字相同。
-5. **判断**：中位差异 ≥20% 且交替不交叉，才算真结果。
+5. **动缓存/多轮相关的项，要另测 TTFT**：`bench-turn.py` 跑 `mode=switch`，看切回时的 `reused`
+   和 TTFT。单请求 bench 的 tok/s 对这类改动完全不敏感（会话缓存开着时稳态数字一字不变）。
+   判定 restore 是否无损要用 `t-verify.py` 比**全文 md5**，不是看速度快慢。
+6. **判断**：中位差异 ≥20% 且交替不交叉，才算真结果。
 
 ---
 
@@ -511,4 +572,6 @@ scripts/bench-tier.py         参数 A/B 基准
 ```
 
 本地工作副本额外有：`bench-migrate.py`（主基准）、`bench-prec.py`（10 针）、
-`bench-long.py` / `bench-steady.py`（口径对照）、`screen.py`（多配置交替）、`battery-*.sh`（可复现的测试矩阵）。
+`bench-long.py` / `bench-steady.py`（口径对照）、`screen.py`（多配置交替）、`battery-*.sh`（可复现的测试矩阵）、
+`bench-turn.py`（多轮 / 会话切换的 TTFT）、`t-verify.py`（restore 逐字比对）。
+这三个（`screen.py` / `bench-turn.py` / `t-verify.py`）都依赖 `bench-migrate.py` 的 `MIG_*` 约定，改一处要三处一起看。
