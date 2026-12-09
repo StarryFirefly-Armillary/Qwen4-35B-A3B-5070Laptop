@@ -23,6 +23,8 @@ if not STRATA or not MODELS:
 
 OUT = pathlib.Path(__file__).resolve().parent
 
+ENGINE = os.environ.get("STRATA_ENGINE_DIR") or os.path.expanduser("~/qwen4-engine/0.1.77")
+
 # 与引擎内置数值相关的常量，其余留空走引擎默认
 COMMON_ENV = {
     "STRATA_NO_ARENA_THP": "1",
@@ -61,6 +63,25 @@ TIERS = {
     "512k": (524288, 32768, "10.5", 1000),
 }
 
+# 分档的 KV 类型与草稿窗口（2026-12-09 在 0.1.77 上交替 A/B 得出，见 README 3.5）
+KV = {"32k": "k8v4", "64k": "k8v4", "128k": "int8", "262k": "k8v4", "512k": "q4_0"}
+SPEC = {"32k": "6", "64k": "6", "128k": "6", "262k": "6", "512k": "4"}
+
+# 分档专用环境变量，与 COMMON_ENV 合并（同名覆盖）
+_CPU_POOL_ON_E = {"STRATA_POOL_CORES": "8-23"}
+TIER_ENV = {
+    # 8 P-core + 16 E-core 的默认布局是「22 个 worker 铺满 1-22，host 在 0」：
+    # 7 个 worker 落在 P 核、15 个落在 E 核，每个 token 的 CPU 份额要等最慢的 E 核 worker，
+    # 而 host 线程、CUDA 驱动和 expert stager 又挤在少数 P 核上。
+    # 把池整体挪到 E 核（8-23）、空出 0-7 后，解码稳定上一个台阶；只动线程落点，不动结果：
+    #   32K +9%、64K +15%、128K +20%、262K +20%，预填充不变，5 针检索 5/5。
+    # 512K 档无差（KV 溢出与页缓存压力占主导），保持默认布局。
+    "32k": _CPU_POOL_ON_E,
+    "64k": _CPU_POOL_ON_E,
+    "128k": _CPU_POOL_ON_E,
+    "262k": _CPU_POOL_ON_E,
+}
+
 
 def build(tier: str) -> dict:
     ctx, kvres, budget, cache = TIERS[tier]
@@ -78,13 +99,18 @@ def build(tier: str) -> dict:
         # 512K 档 KV 对半砍（q4_0，Hadamard 旋转 4-bit）：KV 在显存和锁页内存里都减半，
         # 多出来的页面缓存能放更多专家。实测 230K 上下文：解码中位 25 -> 47，预填充 1471 -> 1535。
         # 10 针（含 5 个六位数字）10/10，与 k8v4 一致。262K 及以下预填充代价更大，保持 int8。
-        "--kv", "q4_0" if tier == "512k" else "int8",
+        # KV 类型按档实测（2026-12-09，0.1.77，10 针全 10/10）：
+        # 32K int8 88.4 / k8v4 103.7；128K int8 95.3 / k8v4 90.4；262K int8 60.6 / k8v4 92.6；
+        # 512K 只能用 q4_0（KV 体积减半，否则锁页内存放不下）。
+        "--kv", KV[tier],
     ]
     if kvres:
         args += ["--kv-resident", str(kvres), "--kv-grow"]
     args += [
         "--vram-reserve-mib", "512",
-        "--spec", "4",        # 0.1.76 上窗口 4 最快（19K: 113 vs spec2 的 96）；0.1.73 上则是 2 最快
+        # 最优草稿窗口随引擎反转：0.1.73 是 2、0.1.76 是 4、0.1.77 是 6（= 8GB Blackwell 的 draft-cap）。
+        # 512K 例外：spec4 中位 59.5 对 spec6 39.4（四对四）。
+        "--spec", SPEC[tier],
         "--suffix-draft", "3",
         "--lookup-max-t", "8",
         "--draft-model", f"{MODELS}/dflash2-selector-q4.pack",
@@ -105,7 +131,7 @@ def build(tier: str) -> dict:
         "gpu": [0],
         "host": "127.0.0.1",
         "port": 18086,
-        "env": COMMON_ENV,
+        "env": {**COMMON_ENV, **TIER_ENV.get(tier, {})},
         "tokenizer": f"{MODELS}/pack-iq4-xs-40/tokenizer",
         "drafting": "dflash2",
         "log": f"{MODELS}/runtime/serve-{tier}.log",

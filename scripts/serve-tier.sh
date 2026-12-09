@@ -25,7 +25,8 @@ PORT="${PORT:-18086}"
 : "${STRATA_API_KEY:?请先导出 STRATA_API_KEY（本脚本不内置密钥）}"
 
 PROFILE="$PROFILE_DIR/run-${TIER}.json"
-ENGINE="${STRATA_ENGINE:-$HOME/qwen4-engine/0.1.76/strata}"
+# 0.1.77 since 2026-12-09; keep 0.1.76 in place and pass STRATA_ENGINE to roll back
+ENGINE="${STRATA_ENGINE:-$HOME/qwen4-engine/0.1.77/strata}"
 SERVER="$STRATA_ROOT/terminal/serve/server.py"
 
 [ -x "$ENGINE" ] || { echo "引擎缺失: $ENGINE（或用 STRATA_ENGINE 指定）"; exit 1; }
