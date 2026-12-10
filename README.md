@@ -50,28 +50,29 @@
 
 ## 3. 五档怎么选
 
-**主力是 32K**。512K 要把 5.16 GiB 的 KV 放进锁页内存，即使是 35 token 的短对话也照占不误——
-等于白扣 5 GiB 本可以放专家的内存。实测差距约 3 倍（32K 专家零读盘，512K 只有 10.5 GiB 预算）。
-在本机这种"显存小、内存中等"的配置上，**内存容量比指令集更决定速度**。
+**主力仍是 32K**（唯一开会话缓存的档）。但 2026-12-10 起五档的差距比过去小得多：
+引擎走"全池热晋"（16.25 GiB 全专家常驻内存 + 弹性 KV + PCIe 异构分担）后，
+512K 从 37.7 拉到 104.9 tok/s，262K 从 106.8 到 119.9，不再有"长档必然腰斩"的现象。
 
 五档只差这几个参数，其余完全一致：
 
 | 参数 | 32K | 64K | 128K | 262K | 512K | 说明 |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | `--max-context` | 32768 | 65536 | 131072 | 262144 | 524288 | 输入+输出合计上限 |
-| `--kv-resident` | 不设(=0) | 20480 | 20480 | 20480 | **32768** | KV 留在显存的 cell 数/层 |
-| `--resident-budget-gib` | 14.5 | 14 | 13 | 13 | 10.5 | 专家常驻内存预算 |
-| `--expert-cache` | **1600** | **1600** | 1000 | **1400** | 1000 | 显存专家槽位 |
-| `--kv` | **k8v4** | **k8v4** | int8 | **k8v4** | **q4_0** | 0.1.77 上重测 |
+| `--kv` | k8v4 | k8v4 | k8v4 | k8v4 | k8v4 | 五档统一，Key 保留 INT8 |
+| `--expert-cache` | auto | auto | auto | auto | auto | 引擎按剩余显存自定（1162–1613 槽） |
 | `--spec` | 6 | 6 | 6 | 6 | **4** | 草稿窗口 |
 | `--lookup-chain` | **4** | 不设 | 不设 | 不设 | 不设 | 32K 加查表链，见 4.9 |
 | `--conversation-cache-mib` | **2048** | 不设 | 不设 | 不设 | 不设 | 32K 显式开会话缓存，见 4.10 |
 
-> 每个值的实测依据见 [AGENTS.md 第 4 节](AGENTS.md)。**`--resident-budget-gib` 不是越大越好**：
-> 262K 档从 13 抬到 15/16，引擎会主动放弃页缓存，预填充 −31%、解码 −52~64%。
+> 每个值的实测依据见 [AGENTS.md 第 4 节](AGENTS.md)。
+> **不要加 `--resident-budget-gib`，也不要加 `--kv-resident`**：两者只要出现任意一个，
+> 引擎就退回"部分专家补集 + 其余读盘"模式，并静默关闭 `--kv-grow`
+> （日志 `--kv-grow is off`）。实测五档 decode 因此差 9%–178%，详见 AGENTS §4.12。
 
-其余共有：`--prefill 2048`、`--vram-reserve-mib 512`、`--ram-keep-gib 2`、
-`--adapt-every 12 --adapt-swaps 64 --adapt-decay 0.90`、`--vision`、DFlash2 selector 包与 `--mtp-draft-vocab`。
+其余共有：`--prefill 2048`、`--kv-grow`、`--vram-reserve-mib 512`、`--ram-keep-gib 2`、
+`--adapt-every 12 --adapt-swaps 64 --adapt-decay 0.90`、`--vision`、DFlash2 selector 包与 `--mtp-draft-vocab`；
+`STRATA_PREFILL_LM_TOKENS=6144`（与 `--prefill 2048` 三倍咬合，见 AGENTS §4.8）。
 32K–262K 四档另加环境变量 `STRATA_POOL_CORES=8-23`。
 
 ---
@@ -87,7 +88,7 @@ WSL 内存配置（`%USERPROFILE%\.wslconfig`）：
 
 ```ini
 [wsl2]
-memory=22GB
+memory=26GB
 processors=24
 swap=8GB
 swapFile=<DRIVE>:\\WSL\\swap.vhdx
@@ -98,8 +99,13 @@ sparseVhd=true
 ```
 
 > WSL 3.x 不识别 `[wsl2]` 段里的 `autoMemoryReclaim` / `sparseVhd`，要放到 `[experimental]`。
-> `autoMemoryReclaim` 必须关掉——否则 mmap 的冷专家页缓存会被当闲置内存回收，每轮换入都要重读磁盘。
-> **不要把 `memory` 抬到 24 GB 以上**：27 GB 会让系统 OOM 强制退出（见 [AGENTS.md 第 9 节](AGENTS.md)）。
+> `autoMemoryReclaim` 必须关掉——否则专家内存池的页缓存会被当闲置内存回收，每轮换入都要重读磁盘。
+>
+> **`memory` 至少给 26 GB**（31–32 GB 物理内存的机器）：全池热晋固定占用约 20.2 GiB
+> （16.25 GiB 专家 + 3.98 GiB 锁页 KV + 运行时缓冲），32K 档还要留出会话缓存所需的
+> 196 MiB + 2560 MiB floor。实测 22 GB 时 32K 只能二选一（日志 `skip parking`），
+> 24 GB 仍差 44–70 MiB，26 GB 才两全（`parked 7761 tokens in 82.1 ms`、切回 TTFT 0.36 s）。
+> `memory` 只是上限，vmmem 按需增长到 20–22 GB 就停，不会立刻占满。
 
 ### 1. 导入 Ubuntu
 
@@ -197,7 +203,8 @@ Windows 侧双击 `scripts\start-32k.cmd` 亦可（需先 `set STRATA_API_KEY=..
 预填充反而比解码稳定：同一配置多轮落在 1787–2371 之间（±14%），而解码能差一倍。
 
 **CPU 和 GPU 是同时吃满的**（32K 档实测 GPU 88–95%、CPU 87–97%）。这是 8 GB 显存的必然结果：
-10240 个专家里只有约 1600 个能留在显存，其余 8540 个（14.6 GB）由 22 个 CPU worker 现算。
+10240 个专家里只有 1162–1613 个留在显存，其余 8600 多个由 16 个 E 核 pool worker 现算——
+它们的权重在内存池里（`loaded 16.25 GiB`），不再读盘，这是"全池热晋"带来最大跨度的原因。
 每个 token 都是 CPU + GPU 协同产物，任一侧再快也提不上去。
 
 ---
@@ -239,7 +246,7 @@ Windows 侧双击 `scripts\start-32k.cmd` 亦可（需先 `set STRATA_API_KEY=..
 | `unknown argument: serve` | `serve` 不是子命令 | 写成 `strata --serve ...` |
 | 草稿层被静默丢弃，解码腰斩 | 8 GB 卡放不下 MTP Q8 | 换 DFlash2 |
 | 0.1.76 起 `--draft dflash2` 启动即退出 | 新引擎要求草稿词表 | 加 `--mtp-draft-vocab .../draft_vocab.bin` |
-| 64K 档沿用 32K 参数会 OOM | 64K 的 KV 约 720 MB，32K 只剩 569 MiB 余量 | 加 `--kv-resident 20480` |
+| 64K/512K 沿用旧参数只有 30–40 tok/s | 同时给了 `--kv-resident` 与正数 `--resident-budget-gib`，引擎退回"部分专家补集 + 读盘"并静默关闭 `--kv-grow` | 两者都删，只留 `--kv-grow`；见第 3 节 |
 | `content` 为空字符串 | 短 `max_tokens` 被 `reasoning_content` 吃光 | `max_tokens ≥ 200` |
 | 任务管理器 GPU 占用一直 0% | CUDA 计算不计入"3D"统计，WSL 进程也看不到 | 用 `nvidia-smi` 看 |
 | 同一配置两次测出 52 和 80 | 波动 ±25%，单次 A/B 把噪声当优化 | 交替各 4 次比中位 |

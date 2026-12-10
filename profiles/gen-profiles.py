@@ -31,10 +31,11 @@ COMMON_ENV = {
     "STRATA_DF2_HEAD": "native",
     "STRATA_PREFILL_LAYER_MAJOR": "1",
     "STRATA_PREFILL_LM_R": "vram",
-    # 分层预填充的超级块：一次过层的 token 数。块越大，同一批专家只需从 RAM/SSD 流一次，
-    # 减少重复搬运。实测 23 万 token 预填充 6144 -> 16384：1518 -> 2028 tok/s（+34%），
-    # 64K +17%、128K +31%、262K +23%，显存占用不变，解码不受影响。
-    "STRATA_PREFILL_LM_TOKENS": "16384",
+    # 分层预填充的超级块：一次过层的 token 数。块越大，同一批专家只需流一次，减少重复搬运。
+    # 旧值 16384 是在"部分常驻池"（仍有 3.2 GiB 专家走盘）下测的：6144 -> 16384 使 23 万 token
+    # 预填充 1518 -> 2028 tok/s（+34%）。换成全池热晋后显存余量收窄到 650 MiB 左右，
+    # 2048 x 3 = 6144 与 --prefill 2048 整数倍咬合，实测四档预填充反而更高，改回 6144。
+    "STRATA_PREFILL_LM_TOKENS": "6144",
     "STRATA_PREFILL_LM_MARGIN_MIB": "112",
     "STRATA_PF_FUSED": "0",
     "STRATA_RESIDENT_PIN": "0",
@@ -55,20 +56,21 @@ COMMON_ENV = {
     "STRATA_L3_PF": "0",
 }
 
-# tier: (max_context, kv_resident 或 None, resident_budget_gib, expert_cache)
+# 各档只差上下文长度。KV 布局与专家缓存策略五档统一（2026-12-10 起），
+# 因为引擎的"全池热晋"（resident arena）本来就按整机内存算总量、按上下文让显存。
 TIERS = {
-    "32k": (32768, None, "14.5", 1600),
-    # 64K: KV 约 720 MB，32K 档的显存余量放不下全部，改走 --kv-resident 20480
-    # （20480 cell 留显存 + 其余溢出到锁页内存），实测比 32K 慢约 10-15%
-    "64k": (65536, 20480, "14", 1600),
-    "128k": (131072, 20480, "13", 1000),
-    # 262K: 介于 128K 与 512K 之间，KV 约 2.4 GiB 溢出到锁页内存
-    "262k": (262144, 20480, "13",   1400),
-    "512k": (524288, 32768, "10.5", 1000),
+    "32k": 32768,
+    "64k": 65536,
+    "128k": 131072,
+    "262k": 262144,
+    "512k": 524288,
 }
 
-# 分档的 KV 类型与草稿窗口（2026-12-09 在 0.1.77 上交替 A/B 得出，见 README 3.5）
-KV = {"32k": "k8v4", "64k": "k8v4", "128k": "int8", "262k": "k8v4", "512k": "q4_0"}
+# KV 五档统一 k8v4（Key 保留 INT8 精确、Value 旋转后 Q4_0，816 B/cell）。
+# 2026-12-09 曾按档分（128K=int8、512K=q4_0），那是"部分常驻池 + --kv-resident"时代的结论：
+# 主机锁页 KV 要 5.16 GiB，只能砍精度才放得下。全池热晋下 k8v4 只要 3.98 GiB（512K），
+# 省下的 1.18 GiB 正好让 16.25 GiB 全专家装得下，且 Key 仍是 INT8、比 q4_0 更准。
+KV = {t: "k8v4" for t in TIERS}
 SPEC = {"32k": "6", "64k": "6", "128k": "6", "262k": "6", "512k": "4"}
 
 # 自适应换专家：五档统一 12 / 64 / 0.90。
@@ -107,7 +109,7 @@ TIER_ENV = {
 
 
 def build(tier: str) -> dict:
-    ctx, kvres, budget, cache = TIERS[tier]
+    ctx = TIERS[tier]
     args = [
         "--pack", f"{MODELS}/pack-iq4-xs-40",
         "--native", f"{MODELS}/trunk-iq4-xs-40.gguf",
@@ -115,21 +117,15 @@ def build(tier: str) -> dict:
         "--ple-gguf", f"{MODELS}/weights/unsloth/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
         "--ple-io", "mmap",
         "--expert-profile", f"{MODELS}/expert-profile-iq4.bin",
-        "--expert-cache", str(cache),
+        # auto：引擎按录完 CUDA Graph 后的剩余显存自己定槽数，KV 增长时还会让位。
+        # 手写 1600 会让 8 GB 卡少用 200 槽（2026-12-10 实测）。
+        "--expert-cache", "auto",
         "--prefill", "2048",
         "--max-context", str(ctx),
-        # 512K 档 KV 压力最大，k8v4 让每块小 23%：实测长上下文 14.1 -> 17.0 tok/s
-        # 512K 档 KV 对半砍（q4_0，Hadamard 旋转 4-bit）：KV 在显存和锁页内存里都减半，
-        # 多出来的页面缓存能放更多专家。实测 230K 上下文：解码中位 25 -> 47，预填充 1471 -> 1535。
-        # 10 针（含 5 个六位数字）10/10，与 k8v4 一致。262K 及以下预填充代价更大，保持 int8。
-        # KV 类型按档实测（2026-12-09，0.1.77，10 针全 10/10）：
-        # 32K int8 88.4 / k8v4 103.7；128K int8 95.3 / k8v4 90.4；262K int8 60.6 / k8v4 92.6；
-        # 512K 只能用 q4_0（KV 体积减半，否则锁页内存放不下）。
         "--kv", KV[tier],
-    ]
-    if kvres:
-        args += ["--kv-resident", str(kvres), "--kv-grow"]
-    args += [
+        # 弹性 KV 必须单独存在：早前同时给 --kv-resident 与 --resident-budget-gib 时，
+        # 引擎会静默打印 "--kv-grow is off"，这个参数从加上就没生效过。
+        "--kv-grow",
         "--vram-reserve-mib", "512",
         # 最优草稿窗口随引擎反转：0.1.73 是 2、0.1.76 是 4、0.1.77 是 6（= 8GB Blackwell 的 draft-cap）。
         # 512K 例外：spec4 中位 59.5 对 spec6 39.4（四对四）。
@@ -143,8 +139,12 @@ def build(tier: str) -> dict:
         "--draft-conf", "0.55",
         "--prompt-cache-tail",
         *(["--conversation-cache-mib", CONV_CACHE[tier]] if tier in CONV_CACHE else []),
+        # 只留 --ram-keep-gib，不给 --resident-budget-gib：一旦给了正数预算，引擎就走
+        # "部分专家补集 + 其余读盘"，同时把 PCIe 异构分担与弹性 KV 一起锁死；
+        # 不给则装 16.25 GiB 全专家常驻（日志 loaded 16.25 GiB、expert_file_reads=0）。
+        # 2026-12-10 实测五档 decode：32K 107.7→133.4、64K 103.0→131.2、128K 92.5→127.4、
+        # 262K 106.8→124.5、512K 37.7→102.4；关思考比 content 全文，四臂 9/9 逐字相同。
         "--ram-keep-gib", "2",
-        "--resident-budget-gib", budget,
         "--adapt-every", "12",
         "--adapt-swaps", "64",
         "--adapt-decay", "0.90",
@@ -181,9 +181,7 @@ def main() -> None:
         cfg = build(tier)
         path = OUT / f"run-{tier}.json"
         path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        ctx, kvres, budget, cache = TIERS[tier]
-        print(f"{path.name}: context={ctx:,} kv_resident={kvres or 0} "
-              f"resident={budget}GiB expert_cache={cache} args={len(cfg['args'])}")
+        print(f"{path.name}: context={TIERS[tier]:,} kv={KV[tier]} expert_cache=auto args={len(cfg['args'])}")
 
 
 if __name__ == "__main__":
