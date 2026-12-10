@@ -415,14 +415,12 @@ strata serve: conversation cache off: not enough free RAM to park conversations
 结论：**restore 比特等价的前提是前端原样回传 assistant 消息**；strip reasoning 的客户端本身
 在 temperature=0 下就不可复现，与开不开缓存无关。
 
-其他四档不开：64K 会话 park 一次要 ~2.5 GB KV（32K 是 284 MB 的 4 倍多），2048 装不下只会
-`skip parking`，白白占预算。
-
 #### 4.10.1 长档补齐（2026-12-10）
 
-上面"其他四档不开"的理由**是错的**，撤回：一个会话的 park 大小取决于**它实际走到多少 token**，
-与档位上限无关。16K 对话在五档 park 都是 283.5 MB（KV 类型同为 k8v4）。之前把"整档 KV 总量"
-（64K 0.53 GiB / 262K 2.13 GiB / 512K 3.98 GiB）当成了单个会话的 park 大小。
+本节早先写过"其他四档不开，因为 64K 会话 park 一次要 ~2.5 GB KV"——**这句是错的，已删**：
+一个会话的 park 大小取决于**它实际走到多少 token**，与档位上限无关。16K 对话在五档 park
+都是 283.5 MB（KV 类型同为 k8v4）。当时把"整档 KV 总量"（64K 0.53 GiB / 262K 2.13 GiB /
+512K 3.98 GiB）当成了单个会话的 park 大小。
 
 真正的坑是**自适应判定不稳定**：同一个 512K profile 两次启动给出不同结果——
 `rd-512k.log` 那次 `conversation cache off`，另一轮 `sized from the free RAM: 1024 MiB`。
