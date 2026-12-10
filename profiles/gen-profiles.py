@@ -27,7 +27,12 @@ ENGINE = os.environ.get("STRATA_ENGINE_DIR") or os.path.expanduser("~/qwen4-engi
 
 # 与引擎内置数值相关的常量，其余留空走引擎默认
 COMMON_ENV = {
-    "STRATA_NO_ARENA_THP": "1",
+    # 不要加 STRATA_NO_ARENA_THP=1。它会让专家 arena 退回 4 KB 页
+    # （16.25 GiB ≈ 420 万页），TLB 压力大。去掉后 AnonHugePages 16.4 GB / 20.2 GB RSS
+    # （2 MiB 页 ≈ 8 千个）。两轮测量都为正：A/B/B/A 四块 89.0 -> 97.6（+9%，
+    # 机器当时处于低态）；A/B/A/B/A/B 六轮逐对 +2.9/+4.5/+6.2%（中位 +4.5%，
+    # 机器已恢复）。单轮幅度小于 ±15% 噪声，采纳理由是机制清楚 + 零成本，
+    # 引用时说"+2~9%，小于本机噪声"。输出 md5 逐字不变。
     "STRATA_DF2_HEAD": "native",
     "STRATA_PREFILL_LAYER_MAJOR": "1",
     "STRATA_PREFILL_LM_R": "vram",
@@ -89,8 +94,13 @@ LOOKUP_CHAIN = {"32k"}
 # TTFT 7.6 s -> 0.35 s（−95%），稳态预填充与解码不变。
 # 精度：客户端完整回传（含 reasoning）时 restore 与全量重读 4/4 逐字相同；
 # 客户端 strip reasoning 时多轮本来就不复现（不开缓存同样两次跑出不同答案）。
-# 其他档不开：64K 会话 park 一次要 ~2.5 GB KV，2048 装不下只会 skip parking。
-CONV_CACHE = {"32k": "2048"}
+#
+# 五档都显式定值，不靠"按空闲 RAM 自动判定"：本机同一个 512K profile 两次启动
+# 给出不同结果（一次 off、一次 1024 MiB），判定依赖启动瞬间的空闲内存。
+# 16K 对话 A→B→A 实测：262K 未开时 reused=0、切回 6.6 s；显式 1024 后 reused 16001、
+# 切回 0.25–0.32 s。64K/128K/262K/512K 均两次 park（evictions=0）、restore 23–32 ms，
+# 预填充与 content md5 不变（e3220366d5fb）。
+CONV_CACHE = {"32k": "2048", "64k": "1024", "128k": "1024", "262k": "1024", "512k": "1024"}
 
 # 分档专用环境变量，与 COMMON_ENV 合并（同名覆盖）
 _CPU_POOL_ON_E = {"STRATA_POOL_CORES": "8-23"}

@@ -383,7 +383,7 @@ adapt 0 + 去掉 chain 4 → 命中 25% 不动、decode 85.7）。
 
 ---
 
-### 4.10 32K 档：显式打开会话缓存（2026-12-09）
+### 4.10 会话缓存：五档全部显式定值（2026-12-09，2026-12-10 补齐长档）
 
 `--conversation-cache-mib` 不设时是"按空闲 RAM 自动判定"，本机 22 GB 框里判成**关闭**：
 
@@ -417,6 +417,33 @@ strata serve: conversation cache off: not enough free RAM to park conversations
 
 其他四档不开：64K 会话 park 一次要 ~2.5 GB KV（32K 是 284 MB 的 4 倍多），2048 装不下只会
 `skip parking`，白白占预算。
+
+#### 4.10.1 长档补齐（2026-12-10）
+
+上面"其他四档不开"的理由**是错的**，撤回：一个会话的 park 大小取决于**它实际走到多少 token**，
+与档位上限无关。16K 对话在五档 park 都是 283.5 MB（KV 类型同为 k8v4）。之前把"整档 KV 总量"
+（64K 0.53 GiB / 262K 2.13 GiB / 512K 3.98 GiB）当成了单个会话的 park 大小。
+
+真正的坑是**自适应判定不稳定**：同一个 512K profile 两次启动给出不同结果——
+`rd-512k.log` 那次 `conversation cache off`，另一轮 `sized from the free RAM: 1024 MiB`。
+判定依赖启动瞬间的空闲内存，页缓存热不热都会影响。所以五档一律显式定值：
+
+| 档 | 预算 | 16K 对话切回 TTFT（开 → 未开） |
+| --- | ---: | --- |
+| 32K | 2048 | 0.36–0.47 s → 7.6 s |
+| 64K | 1024 | 0.42 s → 未测（自适应原本也是 1024） |
+| 128K | 1024 | 0.31 s → 未测（自适应原本 1280） |
+| 262K | 1024 | **0.25 s** → **6.60 s**（`reused=0`，三请求全量重读） |
+| 512K | 1024 | 0.32 s → 未测（该轮自适应恰好给了 1024） |
+
+四档 1024 的实测细节（各一次 A→B→A）：`parked 16001 tokens in 83–200 ms`，
+第二次 park 后 `evictions=0`（两个快照都留住了），`restored ... (live) in 22.9–31.9 ms`；
+同一 prompt 的预填充 6.27–6.91 s 与关缓存时 6.52–6.80 s 一致，**开缓存不拖慢稳态**；
+三题 content md5 全部 `e3220366d5fb`（与 32K 逐字相同）。
+
+容量分寸：1024 MiB 能容 2–3 个 16K 会话；**近满上下文的会话仍会 `skip parking`**
+（262K 满上下文快照约 2.1 GiB、512K 约 4 GiB），日志 `snapshot 270 MiB exceeds available budget`
+见过一次——那是"单份快照超预算"，不是配置错。
 
 #### 4.10.1 客户端回传方式，决定多轮能不能复现
 
@@ -550,6 +577,34 @@ expert cache 1602 slots / 653 MiB free
 
 **不要做的事**：想靠降 `--vram-reserve-mib` 再换槽（5.8 已证显存零和）；
 想关草稿头换槽（`--draft` 只有 `mtp|dflash2`，去掉会回落 MTP 多占 0.9 GiB）。
+
+---
+
+### 4.13 专家 arena 用大页：删掉 `STRATA_NO_ARENA_THP=1`（2026-12-10）
+
+这条是早期加进 `COMMON_ENV` 的，**没留原因**。代价实测出来是：
+
+| | 日志 | `AnonHugePages` |
+| --- | --- | --- |
+| 设 `STRATA_NO_ARENA_THP=1` | `transparent huge pages skipped` | **0 kB**（16.25 GiB 按 4 KB 页 ≈ 420 万个页） |
+| 删掉它 | `transparent huge pages requested (MADV_HUGEPAGE)` | **16.4 GB / 20.2 GB RSS**（2 MiB 页 ≈ 8 千个） |
+
+幅度：两轮独立测量，方向都为正，但都没超过本机噪声。
+
+| 测量 | 关 → 开 | 判定 |
+| --- | --- | --- |
+| A/B/B/A 四块（机器当时处于低态，整体只有 89–97） | 89.0 → 97.6（**+9%**） | 四块同向 |
+| A/B/A/B/A/B 六轮（机器已恢复，逐对比较抵消漂移） | +2.9% / +4.5% / +6.2%，中位 **+4.5%** | 三对全为正 |
+
+同一配置连跑四次的 decode 中位是 138.4 / 121.5 / 129.1 / 123.0（**±15%**），所以单轮 +4.5%
+证据强度不足。**采纳的理由是机制清楚（TLB 表项从 420 万降到 8 千）+ 零成本 + 不动数值**，
+不是那百分之几。要引用数字就说"+2~9%，小于本机噪声"。
+
+**精度**：`reasoning_effort: off` 比 content 全文，开/关两臂三题 md5 逐字相同
+（`9464397ba0e7` / `d6ede16e445e` / `17ce0955fc85`）。页映射不参与计算，符合预期。
+
+**注意**：`MIG_UNSET` 摘不掉它——变量一旦从 profile 里删除就"本来就没有"，
+对照组必须用 `MIG_ENV=STRATA_NO_ARENA_THP=1` 显式设回去。我第一次就这么白跑了四臂。
 
 ---
 
@@ -720,9 +775,25 @@ PLE_COMPACT PLE_COPY_STREAM PREFILL_NVFP4 ADAPT_FETCH
 - 想按那条经验"牺牲草稿头换槽"也走不通：`--draft` 只有 `mtp|dflash2` 两个值，去掉 dflash2 会
   **回落到 MTP，反而多占 0.9 GiB**（dflash2 只占 232 MiB）。
 
-**结论：8 GB 上保持 `--expert-cache 1600` + `--vram-reserve-mib 512` + 32K 不常驻 KV。**
-free 709 MiB 不是浪费，是预填充的护栏。真要并发的路径是"32K 也切 KV 常驻 + `--batch 2`"
-（报告那条），单路不需要，等真有并发需求再测。
+**结论：不要为了加槽去手调 `--expert-cache`**（降 `--vram-reserve-mib` 是空转，加槽会挤掉预填充
+借出的缓冲）。现行做法是交给 `--expert-cache auto`（§4.12），加载后 free 781 MiB 是预填充的护栏。
+真要并发的路径是"32K 也切 KV 常驻 + `--batch 2`"（报告那条），单路不需要，等真有并发需求再测。
+
+---
+
+### 5.9 `--host-core sibling`：本机等价于 `first`（2026-12-10）
+
+上游第三方项目（`913688905/Qwen4-8G-32G-Six-Modes`）的 6 号档用了 `--host-core sibling`，
+目标是"把 host 线程钉到池核的 SMT 兄弟核，别抢 P 核"。本机**这台 CPU 没有 SMT**
+（24 逻辑核 = 24 物理核），所以 sibling 解析回它自己：
+
+```
+--host-core first   -> strata serve: host thread on 0 (draining too) (--host-core first)
+--host-core sibling -> strata serve: host thread on 0 (draining too) (--host-core sibling)
+```
+
+两行**落在同一个核**，因此 A/B/B/A 测不出差别（中位 130.8 / 116.8 对 126.4 / 125.9，
+差 1.9%，远小于 ±15% 噪声）。早期两轮看到的"131.2 vs 122.5"是顺序漂移。
 
 ---
 

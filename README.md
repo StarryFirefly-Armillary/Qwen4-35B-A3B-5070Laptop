@@ -54,7 +54,7 @@
 
 ## 3. 五档怎么选
 
-**主力仍是 32K**（唯一开会话缓存的档）。但 2026-12-10 起五档的差距比过去小得多：
+**主力仍是 32K**，但 2026-12-10 起五档的差距比过去小得多：
 引擎走"全池热晋"（16.25 GiB 全专家常驻内存 + 弹性 KV + PCIe 异构分担）后，
 512K 从 37.7 拉到 104.9 tok/s，262K 从 106.8 到 119.9，不再有"长档必然腰斩"的现象。
 
@@ -67,7 +67,7 @@
 | `--expert-cache` | auto | auto | auto | auto | auto | 引擎按剩余显存自定（1162–1613 槽） |
 | `--spec` | 6 | 6 | 6 | 6 | **4** | 草稿窗口 |
 | `--lookup-chain` | **4** | 不设 | 不设 | 不设 | 不设 | 32K 加查表链，见 4.9 |
-| `--conversation-cache-mib` | **2048** | 不设 | 不设 | 不设 | 不设 | 32K 显式开会话缓存，见 4.10 |
+| `--conversation-cache-mib` | 2048 | 1024 | 1024 | 1024 | 1024 | 五档显式定值，见 4.10 |
 
 > 每个值的实测依据见 [AGENTS.md 第 4 节](AGENTS.md)。
 > **不要加 `--resident-budget-gib`，也不要加 `--kv-resident`**：两者只要出现任意一个，
@@ -78,6 +78,10 @@
 `--adapt-every 12 --adapt-swaps 64 --adapt-decay 0.90`、`--vision`、DFlash2 selector 包与 `--mtp-draft-vocab`；
 `STRATA_PREFILL_LM_TOKENS=6144`（与 `--prefill 2048` 三倍咬合，见 AGENTS §4.8）。
 32K–262K 四档另加环境变量 `STRATA_POOL_CORES=8-23`。
+
+> **不要设 `STRATA_NO_ARENA_THP=1`**：它会让 16.25 GiB 专家 arena 退回 4 KB 页
+> （`AnonHugePages` 0 kB → 4.2M 个页），实测慢 2–9%、幅度在本机噪声内，但机制明确、零成本，
+> 见 AGENTS §4.13。
 
 ---
 
