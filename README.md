@@ -114,11 +114,22 @@ sparseVhd=true
 > WSL 3.x 不识别 `[wsl2]` 段里的 `autoMemoryReclaim` / `sparseVhd`，要放到 `[experimental]`。
 > `autoMemoryReclaim` 必须关掉——否则专家内存池的页缓存会被当闲置内存回收，每轮换入都要重读磁盘。
 >
-> **`memory` 至少给 26 GB**（31–32 GB 物理内存的机器）：专家固定占 16.25 GiB，再加运行时缓冲；
-> 512K 档的 KV 总量是 3.98 GiB（32K 只有 0.27 GiB），三项合起来约 20.2 GiB。32K 档还要留出
-> 会话缓存所需的 196 MiB + 2560 MiB floor。实测 22 GB 时 32K 只能二选一（日志 `skip parking`），
-> 24 GB 仍差 44–70 MiB，26 GB 才两全（`parked 7761 tokens in 82.1 ms`、切回 TTFT 0.36 s）。
-> `memory` 只是上限，vmmem 按需增长到 20–22 GB 就停，不会立刻占满。
+> **`memory` 至少给 26 GB**（31–32 GB 物理内存的机器）。钱花在三处：
+>
+> 1. **专家 arena 16.25 GiB**——anon + THP，加载后固定不动，回收不了；
+> 2. **PLE 表 11 GB**（`UD-IQ4_XS` 的 `-00002-of-00002.gguf`）——`--ple-io mmap` 下走页缓存，
+>    可回收，但热行必须常驻：PLE 每个 token、每一层都查一次表。改成 `--ple-io direct`
+>    （引擎默认，整张表不进内存）实测 **decode 121.0 → 104.7，掉 12%**，而预填充一字不差
+>    （32K、5 主题 7.5K prompt、ABBA 两轮，两对同位置方向一致）。所以这 11 GB 里有一部分是省不掉的；
+> 3. **弹性 KV**——512K 档满上下文 3.98 GiB（32K 只有 0.27 GiB）。
+>
+> 专家 arena 16.25 GiB 加 512K 的 KV 3.98 GiB 是 20.2 GiB，32K 档还要留出会话缓存所需的 196 MiB + 2560 MiB floor，余下不到 3 GB
+> 给 PLE 的热页和运行时缓冲——这就是 26 GB 这个数字的来历。实测 22 GB 时 32K 只能二选一
+> （日志 `skip parking`），24 GB 仍差 44–70 MiB，26 GB 才两全（`parked 7761 tokens in 82.1 ms`、
+> 切回 TTFT 0.36 s）。`memory` 只是上限，vmmem 按需增长到 20–22 GB 就停，不会立刻占满。
+>
+> 想降到 24 GB 只有两条路：砍 PLE 页缓存（decode 掉 12%）或砍专家 arena（不再全池热晋，
+> 512K 从 105 掉回 37.7）。两条都比多给 2 GB 贵。
 
 ### 1. 导入 Ubuntu
 
