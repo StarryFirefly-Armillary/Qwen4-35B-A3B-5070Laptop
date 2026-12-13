@@ -3,7 +3,7 @@
 在 **8 GB 显存**的笔记本上把 **Qwen4-35B-A3B**（MoE，总参数 35B、激活 3B）跑到 **32K 档 136 tok/s**
 （短对话；灌满 2.5 万 token 上下文时 102 tok/s），带 **DFlash2 草稿加速**、**最长 512K 上下文**和**视觉读图**。
 
-引擎是 [Strata](https://github.com/saatvik-viniak/Strata)，官方 0.1.77 Linux CUDA 13 包，无需编译。
+引擎是 [Strata](https://github.com/saatvik-viniak/Strata)，官方 0.1.79 Linux CUDA 13 包，无需编译。
 参考配置来自 [Sisyphbaous-DT-Project/qwen4-35b-a3b-strata-4070laptop](https://github.com/Sisyphbaous-DT-Project/qwen4-35b-a3b-strata-4070laptop)，
 本仓库记录的是在**另一套硬件**（Blackwell sm_120 + 无 AVX-512 的 CPU）上重新走通的过程与实测差异。
 
@@ -50,7 +50,7 @@
 | 内存 | 31.4 GB |
 | 系统 | Windows 11 + WSL2 (Ubuntu 24.04) |
 | 驱动 / CUDA | 621.24 / 13.2（WSL 专用源） |
-| 引擎 | Strata **0.1.77**（官方 Linux CUDA 13 包，`archs 75;86;89;120`） |
+| 引擎 | Strata **0.1.79**（官方 Linux CUDA 13 包，`archs 75;86;89;120`） |
 
 模型：`unsloth/Qwen4-35B-A3B-GGUF` 的 `UD-IQ4_XS`（约 30.6 GiB，两分片）。
 
@@ -72,6 +72,7 @@
 | `--spec` | 6 | 6 | 6 | 6 | **4** | 草稿窗口 |
 | `--lookup-chain` | **4** | 不设 | 不设 | 不设 | 不设 | 32K 加查表链，见 4.9 |
 | `--conversation-cache-mib` | 2048 | 1024 | 1024 | 1024 | 1024 | 五档显式定值，见 4.10 |
+| `STRATA_QSA_K8V4_TC` | 1 | 1 | 1 | 1 | 1 | 0.1.79 起：k8v4 的 prompt attention 走 INT8 tensor core，预填充 +6~8%，见 4.14 |
 
 > 每个值的实测依据见 [AGENTS.md 第 4 节](AGENTS.md)。
 > **不要加 `--resident-budget-gib`，也不要加 `--kv-resident`**：两者只要出现任意一个，
@@ -137,17 +138,17 @@ wsl -d Ubuntu-24.04 -- nvidia-smi --query-gpu=name,memory.total,compute_cap --fo
 ### 3. 装引擎
 
 ```bash
-# Linux x86_64 CUDA 13 包（约 685 MB）
+# Linux x86_64 CUDA 13 包（约 780 MB）
 curl -L -o q4lite.tar.gz \
-  https://github.com/Niko1221/Strata/releases/download/v0.2.29/strata-q4-lite-0.1.77-linux-x86_64-cuda-cuda13.tar.gz
-mkdir -p ~/qwen4-engine/0.1.77 && tar xzf q4lite.tar.gz -C ~/qwen4-engine/0.1.77
-~/qwen4-engine/0.1.77/strata --version      # 应输出 strata 0.1.77
+  https://github.com/Niko1221/Strata/releases/download/v0.2.30/strata-q4-lite-0.1.79-linux-x86_64-cuda-cuda13.tar.gz
+mkdir -p ~/qwen4-engine/0.1.79 && tar xzf q4lite.tar.gz -C ~/qwen4-engine/0.1.79
+~/qwen4-engine/0.1.79/strata --version      # 应输出 strata 0.1.79
 ```
 
 装完建议 `sha256sum` 对一遍 release 里的 `SHA256SUMS.txt`。包里自带 `libcublas.so.13` 等依赖。
 **DFlash2 需要 `--mtp-draft-vocab`**，用包里自带的 `terminal/data/draft_vocab.bin` 即可。
 
-旧版目录可以留着，`STRATA_ENGINE=$HOME/qwen4-engine/0.1.76/strata` 就能一键回滚。
+旧版目录可以留着，`STRATA_ENGINE=$HOME/qwen4-engine/0.1.77/strata` 就能一键回滚。
 
 ### 4. 下载模型
 
@@ -242,11 +243,14 @@ KV 借走 616 槽、free 掉到 105 MiB，引擎随即关掉 layer-major 预填�
    （1000 槽 / 40.7 tok/s）是当时引擎给视觉预留显存造成的，`--expert-cache auto` 之后不再成立。
    代价只剩读图那几秒占 12 个 CPU 线程、解码略降。
 
-3. **每换一次引擎，`--spec` 和 `--kv` 都要重测。** 已实测三个版本三个答案：
-   `--spec` 0.1.73→2、0.1.76→4、0.1.77→6；KV 在 0.1.77 上 32K/262K 反过来是 k8v4 更快。
+3. **每换一次引擎，`--spec` 和 `--kv` 都要重测。** `--spec` 已经三次测量三种排序
+   （0.1.73→2、0.1.76→4、0.1.77→6，0.1.79 上 4/6/8 又翻一次），现在等于分辨不出；
+   KV 在 0.1.79 + `STRATA_QSA_K8V4_TC=1` 下 k8v4 于 128K 近满领先 int8 约 50%，
+   但预填充反过来低 3.5%——净结果仍是 k8v4。
 
 4. **不加任何未验证的上游开关。** 试过 #8693、#8684，收益要么来自各自主张不到的基座，
-   要么落在这台机器的噪声带里。0.1.77 与 0.1.76 的 1081 个 `STRATA_*` 开关名完全一致。
+   要么落在这台机器的噪声带里。0.1.77 与 0.1.76 的 1081 个 `STRATA_*` 开关名完全一致，
+   0.1.79 是 1094 → 1113。唯一真正采纳的新开关是 `STRATA_QSA_K8V4_TC=1`（预填充 +6~8%）。
 
 5. **参数层面已经拿完。** 相对 0.1.73 时代接近翻倍；再往上只有换更小的量化包（会掉精度）或加内存。
 
@@ -305,7 +309,7 @@ MTP `--spec 2`、`--expert-cache auto`（2014 槽）、128K 档、**不启用视
 
 ## 10. 依赖与致谢
 
-- 引擎：[saatvik-viniak/Strata](https://github.com/saatvik-viniak/Strata)，我们用官方 0.1.77 包
+- 引擎：[saatvik-viniak/Strata](https://github.com/saatvik-viniak/Strata)，我们用官方 0.1.79 包
   （release 在 [Niko1221/Strata](https://github.com/Niko1221/Strata/releases)）
 - 补丁与运行配方：[Sisyphbaous-DT-Project/qwen4-35b-a3b-strata-4070laptop](https://github.com/Sisyphbaous-DT-Project/qwen4-35b-a3b-strata-4070laptop)
 - 模型权重：[unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)，

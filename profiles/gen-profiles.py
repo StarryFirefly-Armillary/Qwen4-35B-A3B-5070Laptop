@@ -23,7 +23,7 @@ if not STRATA or not MODELS:
 
 OUT = pathlib.Path(__file__).resolve().parent
 
-ENGINE = os.environ.get("STRATA_ENGINE_DIR") or os.path.expanduser("~/qwen4-engine/0.1.77")
+ENGINE = os.environ.get("STRATA_ENGINE_DIR") or os.path.expanduser("~/qwen4-engine/0.1.79")
 
 # 与引擎内置数值相关的常量，其余留空走引擎默认
 COMMON_ENV = {
@@ -46,11 +46,15 @@ COMMON_ENV = {
     "STRATA_RESIDENT_PIN": "0",
     "STRATA_PF_HC_REGION": "1",
     "STRATA_EMB_REUSE_ACCOUNT": "1",
-    # 0.1.77 的二进制里没有 STAGE_REUSE 这个名字（全串搜索零命中），这条一直在空转。
-    # 它是 issue #8802 的开关名：第三方补丁，RTX 4070 Laptop 8GB + WSL2 同款机器上
-    # 16K 预填充 −21% 时间、512K 的 KV PCIe 搬运 −66%，输出逐字相同，但没合进上游。
-    # 留着是为了将来打那个补丁时不用再改配置；在当前引擎上设不设都一样。
-    "STRATA_QSA_STAGE_REUSE": "1",
+    # 0.1.79 新增：k8v4 的 prompt attention 走 INT8 tensor core（m16n8k32 IMMA），默认关。
+    # 2026-12-13 实测（近满 prompt，每次独立启动，多轮交替）：
+    #   32K 预填充 2055–2132 -> 2210–2302（+6.4~8%），TTFT 12.4 -> 11.5 s
+    #   128K 预填充 2178/2214 -> 2309/2379（+6.6%），TTFT 47.2 -> 43.2 s
+    # 8 个默认样本与 8 个 TC 样本区间不重叠；只换 prompt 侧内核，decode 不变。
+    # 精度：10 针 × 4 臂 content md5 全同（ddfddfb3db07，292 字，10/10）。
+    # 它有逃生口 STRATA_QSA_K8V4_TC_EXACT=1（强制回精确路径），说明 TC 不是 bit-exact，
+    # 换材料/换任务后要重验。0.1.77 的二进制里没有这个名字，设了也是空转。
+    "STRATA_QSA_K8V4_TC": "1",
     # 0.1.73 上这个参数能 +20%（1536 -> 1823）；0.1.76 分层预填充路径下实测无效
     # （NT=8 与 NT=32 在 32K/512K 两档都是 1327-1536 无规律），保留只为回滚兼容。
     "STRATA_PREFILL_CPU_SHARE_NT": "32",
