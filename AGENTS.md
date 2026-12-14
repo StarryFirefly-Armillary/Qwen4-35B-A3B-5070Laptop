@@ -1050,6 +1050,36 @@ PLE_COMPACT PLE_COPY_STREAM PREFILL_NVFP4 ADAPT_FETCH
 | 26 | 日志说 worker 在 1–22，改了 `POOL_CORES` 也没变 | 日志是追加写的，`grep -m4` 读到上一次启动的行 | 看 `tail`；实际落点会打印 `your --pool-cores list` |
 | 27 | 对照组和实验组只差噪声 | profile 里已有 `STRATA_POOL_CORES`，`env=""` 只是"不覆盖"不是"清空" | 用 `MIG_UNSET=<VAR>` 显式摘除 |
 | 28 | 抬高 `--resident-budget-gib` 反而更慢 | 引擎判断页缓存留不住回来的专家，主动切成 `unbuffered` | 13 是共存点，别抬（见 4.4） |
+| 29 | 启动到 `almost ready` 后 `Server exited`，日志 `verify: mapped staging allocation failed [pinned-memory-exhausted]` | WSL 会话里页缓存已吃满（PLE 表 mmap 的 11 GB + arena），16.25 GiB arena 的 `cudaHostRegister` 之后余不下锁页内存 | **先原样重试一次**（实测有效）；仍失败就 `echo 3 > /proc/sys/vm/drop_caches` 或 `wsl --shutdown` 后再起（见 7.1） |
+
+### 7.1 启动期 `pinned-memory-exhausted`：三次同签名，重试即好（2026-12-13/14）
+
+**现象**：窗口打到 `almost ready ...` 之后 `Server exited`，`serve` 抛 `EngineDied`，引擎日志末尾是
+
+```
+strata hc: CUDA0: the check of split/staged could not run (no room for the check (10 MiB))
+strata serve: verify: mapped staging allocation failed [pinned-memory-exhausted]
+the OS gave no more page-locked memory; start again with STRATA_ARENA_PIN_GIB=14 (pin less
+of the expert arena) or with the low-RAM option
+```
+
+注意前一行：它先报"10 MiB 的检查都没地方放"，说明那一刻整机（显存 + 锁页内存）都很紧。
+
+**三次记录**：12-13 夜里连续启动 12 次后 2 次失败（那次 `wsl --shutdown` 才恢复）；
+12-14 20:13 在跑完一整轮 1M 测试后的一次启动失败。共同点不是"配置错"，而是**这台 WSL 会话已经
+被前面的运行填满了页缓存**。
+
+**实测处置**（2026-12-14 20:15）：不改任何参数、原样重试 → 正常起来（`experts loaded 16.25 GiB
+at 0.87 GiB/s`、`ready:`、`/health` `loaded:true`）。失败那一次本身已经把页缓存挤掉了，
+所以重试时 `MemFree` 从约 1 GB 回到 24 GB。
+
+**升级顺序**（从便宜到贵）：
+1. 重试一次（几十秒）；
+2. 还失败：`echo 3 | sudo tee /proc/sys/vm/drop_caches`（只丢页缓存，不动进程）；
+3. 仍失败或在同一个会话里反复出现：`wsl --shutdown`，等 10 秒再进（会顺带清掉驱动侧的锁页账）。
+
+**不要**照日志建议去设 `STRATA_ARENA_PIN_GIB=14`：arena 少锁 2.25 GiB，专家 DMA 就要走非锁页内存，
+等于把每 token 的专家搬运降级；我们验证过 26 GB 下正常工作需要全量锁页。这条只在内存更小的机器上才考虑。
 
 ---
 
