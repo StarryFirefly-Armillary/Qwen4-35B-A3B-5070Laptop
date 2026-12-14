@@ -320,7 +320,7 @@ KV 借走 616 槽、free 掉到 105 MiB，引擎随即关掉 layer-major 预填�
 | 任务管理器 GPU 占用一直 0% | CUDA 计算不计入"3D"统计，WSL 进程也看不到 | 用 `nvidia-smi` 看 |
 | 同一配置两次测出 52 和 80 | 波动 ±25%，单次 A/B 把噪声当优化 | 交替各 4 次比中位 |
 | 删了文件磁盘没变 | 安全删除钩子把它送进了回收站 | 清 `$RECYCLE.BIN` 里本项目的条目 |
-| 启动到 `almost ready` 后窗口关掉，日志 `pinned-memory-exhausted` | 前面的运行把页缓存吃满，16.25 GiB 专家 arena 锁页时余量不够 | **原样重试一次**；还失败就 `echo 3 > /proc/sys/vm/drop_caches` 或 `wsl --shutdown`（见 AGENTS §7.1） |
+| 启动到 `almost ready` 后窗口关掉，日志 `pinned-memory-exhausted` | 锁页那一刻系统内存压力高：冷启动刚读完 19 GB 权重（实测重启后 44 秒起就会撞），或同一会话里已经起过很多次 | **原样重试一次**（基本都过）；还失败就 `echo 3 > /proc/sys/vm/drop_caches` 或 `wsl --shutdown`；开机后等 1–2 分钟再起最稳（见 AGENTS §7.1） |
 
 完整的 28 条见 [AGENTS.md 第 7 节](AGENTS.md)。
 
