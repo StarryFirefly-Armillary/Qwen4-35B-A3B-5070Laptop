@@ -73,6 +73,8 @@ TIERS = {
     "128k": 131072,
     "262k": 262144,
     "512k": 524288,
+    # 2026-12-14：第六档 1M。它不是前五档的线性延长，而是另一套 KV 布局，见 AGENTS §4.15。
+    "1m": 1048576,
 }
 
 # KV 五档统一 k8v4（Key 保留 INT8 精确、Value 旋转后 Q4_0，816 B/cell）。
@@ -80,7 +82,12 @@ TIERS = {
 # 主机锁页 KV 要 5.16 GiB，只能砍精度才放得下。全池热晋下 k8v4 只要 3.98 GiB（512K），
 # 省下的 1.18 GiB 正好让 16.25 GiB 全专家装得下，且 Key 仍是 INT8、比 q4_0 更准。
 KV = {t: "k8v4" for t in TIERS}
-SPEC = {"32k": "6", "64k": "6", "128k": "6", "262k": "6", "512k": "4"}
+# §1M：8 GB 显存装不下 k8v4 的 7.97 GiB KV，1M 档改用 q4_0 + 流式（见 AGENTS §4.15.1）。
+KV["1m"] = "q4_0"
+SPEC = {"32k": "6", "64k": "6", "128k": "6", "262k": "6", "512k": "4", "1m": "4"}
+
+# 模型训练上下文只有 262,144，超过它必须开 RoPE 缩放。1M = 4 x 262,144。
+ROPE = {"1m": ("yarn", "4")}
 
 # 自适应换专家：五档统一 12 / 64 / 0.90。
 # 32K 曾单独关掉（--adapt-every 0），当时在同一个 5 针 prompt 上反复跑测出 +5.2~6.6%——
@@ -104,7 +111,7 @@ LOOKUP_CHAIN = {"32k"}
 # 16K 对话 A→B→A 实测：262K 未开时 reused=0、切回 6.6 s；显式 1024 后 reused 16001、
 # 切回 0.25–0.32 s。64K/128K/262K/512K 均两次 park（evictions=0）、restore 23–32 ms，
 # 预填充与 content md5 不变（e3220366d5fb）。
-CONV_CACHE = {"32k": "2048", "64k": "1024", "128k": "1024", "262k": "1024", "512k": "1024"}
+CONV_CACHE = {"32k": "2048", "64k": "1024", "128k": "1024", "262k": "1024", "512k": "1024", "1m": "1024"}
 
 # 分档专用环境变量，与 COMMON_ENV 合并（同名覆盖）
 _CPU_POOL_ON_E = {"STRATA_POOL_CORES": "8-23"}
@@ -139,7 +146,9 @@ def build(tier: str) -> dict:
         "--kv", KV[tier],
         # 弹性 KV 必须单独存在：早前同时给 --kv-resident 与 --resident-budget-gib 时，
         # 引擎会静默打印 "--kv-grow is off"，这个参数从加上就没生效过。
-        "--kv-grow",
+        # §1M：1M 档的 KV 装不进显存，改用流式（整份 KV 在锁页内存、每层 20480 cells 常驻显存）。
+        # --kv-grow 是"按需在显存里长"，两者互斥，1M 档只取后者。
+        *(["--kv-resident", "20480"] if tier == "1m" else ["--kv-grow"]),
         "--vram-reserve-mib", "512",
         # 最优草稿窗口随引擎反转：0.1.73 是 2、0.1.76 是 4、0.1.77 是 6（= 8GB Blackwell 的 draft-cap）。
         # 512K 例外：spec4 中位 59.5 对 spec6 39.4（四对四）。
@@ -162,6 +171,8 @@ def build(tier: str) -> dict:
         "--adapt-every", "12",
         "--adapt-swaps", "64",
         "--adapt-decay", "0.90",
+        # 训练上下文 262,144；1M 档是它的 4 倍，必须显式开 RoPE 缩放（引擎启动时会告警）。
+        *(["--rope-scaling", ROPE[tier][0], "--rope-scale", ROPE[tier][1]] if tier in ROPE else []),
         "--vision",
     ]
     return {
