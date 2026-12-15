@@ -63,6 +63,12 @@ COMMON_ENV = {
     # 上游 PR #8693 让 STATIC=0 与 L3_PF=1 可以共存；官方 0.1.76 尚未合并，这里两个都关。
     "STRATA_POOL_STATIC": "0",
     "STRATA_L3_PF": "0",
+    # 2026-12-15：专家 arena 只锁 14 GiB，并按路由热度挑着锁（PIN_BY_NEED）。
+    # 31.4 GB 机器上 26 GB WSL + 16.25 GiB 全量锁页会把 Windows 压到 ~1 GB 空闲，
+    # 加载期的小块 CUDA 分配随机失败（pinned-memory-exhausted / 读不到显存 / 缓冲建不出）。
+    # 改后启动 6/6 成功（含 wsl --shutdown 冷启），256-token decode 中位 86.5 -> 87.7 tok/s。
+    "STRATA_ARENA_PIN_GIB": "14",
+    "STRATA_PIN_BY_NEED": "1",
 }
 
 # 各档只差上下文长度。KV 布局与专家缓存策略五档统一（2026-12-10 起），

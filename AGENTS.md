@@ -1050,47 +1050,56 @@ PLE_COMPACT PLE_COPY_STREAM PREFILL_NVFP4 ADAPT_FETCH
 | 26 | 日志说 worker 在 1–22，改了 `POOL_CORES` 也没变 | 日志是追加写的，`grep -m4` 读到上一次启动的行 | 看 `tail`；实际落点会打印 `your --pool-cores list` |
 | 27 | 对照组和实验组只差噪声 | profile 里已有 `STRATA_POOL_CORES`，`env=""` 只是"不覆盖"不是"清空" | 用 `MIG_UNSET=<VAR>` 显式摘除 |
 | 28 | 抬高 `--resident-budget-gib` 反而更慢 | 引擎判断页缓存留不住回来的专家，主动切成 `unbuffered` | 13 是共存点，别抬（见 4.4） |
-| 29 | 启动到 `almost ready` 后 `Server exited`，日志 `verify: mapped staging allocation failed [pinned-memory-exhausted]` | WSL 会话里页缓存已吃满（PLE 表 mmap 的 11 GB + arena），16.25 GiB arena 的 `cudaHostRegister` 之后余不下锁页内存 | **先原样重试一次**（实测有效）；仍失败就 `echo 3 > /proc/sys/vm/drop_caches` 或 `wsl --shutdown` 后再起（见 7.1） |
+| 29 | 启动到 `almost ready` 后 `Server exited`：`pinned-memory-exhausted` / `free graphics memory could not be read` / 建不出 stream 或预填充缓冲（三种签名同一机制） | 16.25 GiB arena 全量 `cudaHostRegister` 后 Windows 只剩 ~1 GB 空闲，WDDM/锁页预算塌掉，小块 CUDA 分配随机失败 | 已改为 `STRATA_ARENA_PIN_GIB=14` + `STRATA_PIN_BY_NEED=1`（按路由热度锁最热的 13.6 GiB，decode 无损）；应急顺序仍是重试 → `drop_caches` → `wsl --shutdown`（见 7.1） |
 
-### 7.1 启动期 `pinned-memory-exhausted`：三次同签名，重试即好（2026-12-13/14）
+### 7.1 启动期 CUDA 分配失败（同一机制三种签名）：已用 14 GiB 按需锁页处理（2026-12-13 起，12-15 定论）
 
-**先纠正一版错误的归因**：第一次写这一节时说"前面的运行把页缓存填满了"。第三次（12-14 20:13）
-是**电脑重启后 44 秒**起的第一枪（WSL `uptime -s` = 20:12:31，引擎 `engine started` = 20:13:15，
-`uptime -p` 当时 13 分钟），根本没有"前面的运行"。真正的共同点是**锁页那一刻系统正在内存高压下**，
-两种触发都成立：
-- 冷启动后立刻起：引擎一边冷读 19 GB 权重（1.04 GiB/s，热态是 3.27 GiB/s），一边把 16.25 GiB
-  arena 注册成锁页，页缓存与回读正好在这几秒里最满；
-- 同一会话里连续起很多次：页缓存里已经积着 PLE 的 11 GB mmap 页。
-
-**现象**：窗口打到 `almost ready ...` 之后 `Server exited`，`serve` 抛 `EngineDied`，引擎日志末尾是
+**现象**：窗口打到 `almost ready ...` 之后 `Server exited`，`serve` 抛 `EngineDied`。引擎日志末尾有三种签名，全都在 `loaded 16.25 GiB` + `expert arena: cudaHostRegister PORTABLE ok` 之后：
 
 ```
-strata hc: CUDA0: the check of split/staged could not run (no room for the check (10 MiB))
-strata serve: verify: mapped staging allocation failed [pinned-memory-exhausted]
-the OS gave no more page-locked memory; start again with STRATA_ARENA_PIN_GIB=14 (pin less
-of the expert arena) or with the low-RAM option
+①  strata generate: could not warm up the GPU host-callback thread (continuing)
+   strata: the free graphics memory could not be read (out of memory, error 2)
+   → expert cache auto: 0.00 GiB free -> 0 slots → the embedding buffer failed
+②  strata hc: CUDA0: the check of split/staged could not run (no room for the check (10 MiB))
+   strata serve: verify: mapped staging allocation failed [pinned-memory-exhausted]
+③  prefill: STRATA_PLE_COPY_STREAM=1: the upload stream could not be created
+   strata serve: prefill: host buffers or events for a chunk of 2048 tokens  (静默 exit 1)
 ```
 
-注意前一行：它先报"10 MiB 的检查都没地方放"，说明那一刻整机（显存 + 锁页内存）都很紧。
+注意②的前一行："10 MiB 的检查都没地方放"；③连一个 CUDA stream 都建不出来。
 
-**三次记录**：12-13 夜里连续启动 12 次后 2 次失败（那次 `wsl --shutdown` 才恢复）；
-12-14 20:13 是**重启电脑后 44 秒**的一次（同参数两分钟后重试成功）。
-所以不要把它归给"跑了太多轮"，**归给"起得太早 + 那一刻的内存压力"**。
+**机制（12-15 实测）**：这台 31.4 GB 机器上，`memory=26GB` 的 WSL 加载完引擎后 guest 已用 20–22 GB；
+同一时刻 **Windows 空闲内存只剩 1.0–1.1 GB**（`vmmemWSL` WS 22 GB / Private 32.3 GB——超 26 GB 的部分
+就是 GPU/锁页的双记账）。16.25 GiB 的 `cudaHostRegister` 把 WDDM 共享预算压到底，之后任何小块
+CUDA 资源（显存查询、10 MiB 检查块、stream、2048-token 缓冲）都可能被拒——**成败取决于那一瞬
+Windows 侧还剩多少内存，所以签名每次不一样**。当天 8 次启动只成 3 次（16:51 / 16:57 / 16:59 败，
+17:01 成，17:04 败，17:08 成，17:11 败，17:14 成）。这也和 12-14 20:29 的 "GPU 0%、160 MB/s 冷读"
+是同一水位（那次 Windows free 0.8 GB、vmmem WS 被 trim 到 2.8 GB）。
 
-**实测处置**（2026-12-14 20:15）：不改任何参数、原样重试 → 正常起来（`experts loaded 16.25 GiB
-at 0.87 GiB/s`、`ready:`、`/health` `loaded:true`）。失败那次本身已经把页缓存挤掉一遍，
-重试时 `MemFree` 从约 1 GB 回到 24 GB。
+**处置（12-15 已采纳进 `COMMON_ENV`，六档统一）**：`STRATA_ARENA_PIN_GIB=14` + `STRATA_PIN_BY_NEED=1`。
+不是随便少锁 2.25 GiB，而是**按路由热度锁最热的 13.6 GiB**，剩下最冷的 2.65 GiB 留成可换页：
 
-**预防**：开机后先等 1–2 分钟再起（Windows 开机程序这时也在占显存，日志里同一段还有
-`no room for the check (10 MiB)`）；要立刻起的话，先跑一次、失败了再跑一次，第二次基本都过。
+```
+strata generate: pin by need: 1581 ranges, 13.60 GiB pinned, 100.0 % of the non-resident experts (40 of 40 layers have a PCIe share)
+strata generate: pin by need: 1581 ranges registered (14335 MiB), the cap was reached
+```
 
-**升级顺序**（从便宜到贵）：
-1. 重试一次（几十秒）；
+- **启动**：改后 6/6 成功（含 `wsl --shutdown` 冷启、杀进程 2 s 后重起、以及间隔 7 s 的连续重起）。
+- **性能**：`reasoning_effort=off`、256-token 回答，同机交替：原 86.5 tok/s（中位，4 次预热后）
+  vs 改后 87.7（中位，4 次预热后）——在 ±15% 噪声内，**未见损失**（最冷的专家本来就很少被路由）。
+  采样时原配置另有一轮 79.4（3 次均值）；改后有两轮 86.8 / 89.0（均值）。**长 prompt 预填充未单独 A/B**。
+- **残留**：改后加载期 Windows 空闲只从 1.0 提到约 1.5 GB（因为未锁的 arena 仍占 guest RAM），
+  不是"内存宽裕了"，而是 WDDM 记账少了 2.65 GiB 锁页。样本 6 次，若再反复降到 `12`。
+- **历史**：12-14 那版写的是"不要照日志建议设 `STRATA_ARENA_PIN_GIB=14`：专家 DMA 要走非锁页内存"。
+  当时只在"全锁页、靠重试过"的语境下推测，**没有测过性能**；12-15 的 A/B 结果推翻了它，改按上面执行。
+
+**应急顺序**（若哪天仍撞上）：
+1. 原样重试一次（几十秒）；
 2. 还失败：`echo 3 | sudo tee /proc/sys/vm/drop_caches`（只丢页缓存，不动进程）；
-3. 仍失败或在同一个会话里反复出现：`wsl --shutdown`，等 10 秒再进（会顺带清掉驱动侧的锁页账）。
+3. 同一会话里反复出现：`wsl --shutdown`，等 10 秒再进；
+4. 仍不行才重启电脑（引擎日志的原话）。
+`serve-tier.sh` 起服务前会等旧引擎进程退出（最多 20 s），避免 pkill 后 2 s 就重新锁同一个 arena。
 
-**不要**照日志建议去设 `STRATA_ARENA_PIN_GIB=14`：arena 少锁 2.25 GiB，专家 DMA 就要走非锁页内存，
-等于把每 token 的专家搬运降级；我们验证过 26 GB 下正常工作需要全量锁页。这条只在内存更小的机器上才考虑。
 
 ---
 
