@@ -7,12 +7,13 @@
 
 ---
 
-## 0. 现状（2026-12-14）
+## 0. 现状（2026-12-16）
 
-引擎 **0.1.79**（App 0.2.30，2026-12-13 从 0.1.77 升上来，见 4.14），**六档**，全部实测过。
+引擎 **0.1.81**（App 0.2.32，2026-12-16 从 0.1.79 升上来，见 4.16），**六档**，全部实测过。
 2026-12-10 起改用**全池热晋**（见 4.12）：16.25 GiB 全专家常驻内存、弹性 KV、
 `--expert-cache auto`，KV 五档统一 k8v4。0.1.79 起五档都开 `STRATA_QSA_K8V4_TC=1`，
-近满预填充 32K +6.4~8%、128K +6.6%（4.14）。
+近满预填充 32K +6.4~8%、128K +6.6%（4.14）。0.1.81 起六档都开 `STRATA_PF_MXFP8=1`
++ `STRATA_PF_OWN_CHUNK=1`（预填充 +8~9%）和 `STRATA_PREFILL_WARM=0`（启动跳过 26–70 s 预热）。
 
 | 档位 | 上下文 | KV | spec | 解码（7.5K prompt 中位） |
 | --- | ---: | --- | ---: | ---: |
@@ -807,6 +808,39 @@ content md5 是 `ddfddfb3db07`、292 字、10/10——与 32K 档 k8v4 的基准
 真正的问题是容量不是缩放：48.3 万 token 时 KV 涨不进显存（见 4.15.2），这个档的可用区间
 落在"刚过训练长度一点"的位置，rope 缩放还轮不到决定成败。**要用满 512K 以上，走 1M 档那套流式 KV。**
 
+### 4.16 引擎 0.1.79 → 0.1.81（App 0.2.32，2026-12-16）：q4_lite 资产 + MXFP8 预填充
+
+**资产坑（先看）**：0.2.32 同时有 `strata-engine-0.1.81-linux-x86_64-cuda-cuda13.tar.gz`（637 MB）
+和 `strata-q4-lite-0.1.81-...tar.gz`（555.6 MB）。本模型/IQ4_XS pack 是 q4_lite 形状（GEMM 几何
+H/FF = 2048/512），下载主 `strata-engine` 包启动即：
+`strata generate: native experts: expert geometry is not whole blocks`，exit 1。
+用 `strata-q4-lite` 包解压到 `/root/qwen4-engine/0.1.81/` 即正常（`engine-component.json`：
+`id=strata-q4-lite, shape=q4_lite`，features 含 `strata_on_main/strata_q4s_tier/strata_spec_long_ctx`）。
+0.1.79 目录保留可回滚（`STRATA_ENGINE` 或改 `gen-profiles.py`）。
+
+**0.1.79 → 0.1.81 实测**（262K 档、同 profile、同 env；各轮重启后预热，speed.py 256-token decode
+中位、pref2.py 9.9K token 中文 prompt 预填充）：
+- decode：0.1.79 中位 112.9（111.8/110.4/113.9/113.8）；0.1.81 两轮中位 115.9 / 116.7
+  （+2.5~4%，在噪声内）；prefill：0.1.79 2147.9 vs 0.1.81 2130.4（等价）。
+- 同一 prompt 输出文本与 0.1.79 不完全逐字相同（槽数 1399 vs 1403，GPU 缓存里的专家集合不同，
+  引擎明说缓存内 GPU 舍入与 CPU 略不同），不是异常。
+- 0.1.81 默认在 sm_120 上开 11 个 Blackwell 开关（HC_UPMIX Q80_ROWS1 EXP_MODE SIDE_MIXER
+  DEQUANT_SIDE QFUSE LFUSE PLE_COMPACT PLE_COPY_STREAM PREFILL_NVFP4 ADAPT_FETCH）。
+
+**新开关 A/B（262K 档，重启 × 6~8 发）**：
+
+| 候选 | 结果 | 结论 |
+| --- | --- | --- |
+| `STRATA_PF_MXFP8=1` + `STRATA_PF_OWN_CHUNK=1` | 预填充中位 ~2050~2080 → ~2219/2264 tok/s（+8~9%），decode 不变 | **采纳**（六档 COMMON_ENV） |
+| `STRATA_PREFILL_WARM=0` | 跳过启动 GEMM 预热：总启动 80~94 s → ~64 s；前两次预填充 8.8/7.4 s（+3~5 s），第 3 次回到 4.3 s | **采纳** |
+| `STRATA_SM120_UNMEASURED=1` | sm_120 开关 11 → 17 个（多 GRAPH_PRIO / LFUSE_PAIR / BATCH_SIDE_MIXER / BATCH_QSA_STREAM_OPT / BATCH_SLOT_RUNS / DF_PLE）；单流 decode 中位 110.5 → 107.5，prefill 中位 ~2050 → ~2040 | 不采纳（无收益，早前 32K 测亦仅 +0.5%） |
+| `STRATA_PCIE_FAST_LINK=1` | 日志 `PCIe probe: 28.4 GB/s -> pcie_frac 1.00`；decode 中位 112 → 78 tok/s（−30%），prefill 2231/2300 | 不采纳（**有害**） |
+
+**精度**：MXFP8/OWN_CHUNK 走的是 Blackwell 预填充路径，未单独做 md5/检索复验（只测速度）；
+需要逐字复现时把这两个 env 删掉即可回 0.1.81 默认路径。WARM=0 只挪预热时机，不影响结果。
+
+**未测**：47K+ 长对话、图片、1M 档在 0.1.81 下的复测（1M 只用新 COMMON_ENV 起一次确认能跑）。
+
 ---
 
 ## 5. 已否决清单（带数字，避免重复尝试）
@@ -1011,6 +1045,8 @@ PLE_COMPACT PLE_COPY_STREAM PREFILL_NVFP4 ADAPT_FETCH
 | 自编 0.1.73 + 4 补丁 | 官方 0.1.75.1 拒绝 Qwen4 的 DFlash2 包（`the pack's shape is not the Flash-Next drafter`），只能自编 |
 | 官方 **0.1.76** | `--draft dflash2` 进主干，但需 `--mtp-draft-vocab`。同长度 prompt：32K +89%、64K +177%、128K +73%、262K +74%、512K +176% |
 | 官方 **0.1.77**（App 0.2.29） | 32K +8%、64K +15%、128K +8%、512K +12%、262K 打平；**方差异显著收窄**（32K 82–92→90–92，512K 33–73→56–62）。另修了「思考结束后接代码块，答案被吞进 reasoning」的 bug |
+| 官方 **0.1.79**（App 0.2.30） | 默认配置下 32K/512K 无差；新增收益来自 `STRATA_QSA_K8V4_TC=1`（预填充 +6~8%，见 4.14） |
+| 官方 **0.1.81**（App 0.2.32） | 必须用 `strata-q4-lite` 包（主包报 geometry not whole blocks）；262K decode +2.5~4%（噪声内）、预填充持平；采纳 `STRATA_PF_MXFP8=1`+`STRATA_PF_OWN_CHUNK=1`（预填充 +8~9%）和 `STRATA_PREFILL_WARM=0`（启动 −16~30 s），见 4.16 |
 
 回滚：0.1.76 目录原样保留，`STRATA_ENGINE=$HOME/qwen4-engine/0.1.76/strata` 即可。
 
@@ -1051,6 +1087,8 @@ PLE_COMPACT PLE_COPY_STREAM PREFILL_NVFP4 ADAPT_FETCH
 | 27 | 对照组和实验组只差噪声 | profile 里已有 `STRATA_POOL_CORES`，`env=""` 只是"不覆盖"不是"清空" | 用 `MIG_UNSET=<VAR>` 显式摘除 |
 | 28 | 抬高 `--resident-budget-gib` 反而更慢 | 引擎判断页缓存留不住回来的专家，主动切成 `unbuffered` | 13 是共存点，别抬（见 4.4） |
 | 29 | 启动到 `almost ready` 后 `Server exited`：`pinned-memory-exhausted` / `free graphics memory could not be read` / 建不出 stream 或预填充缓冲（三种签名同一机制） | 16.25 GiB arena 全量 `cudaHostRegister` 后 Windows 只剩 ~1 GB 空闲，WDDM/锁页预算塌掉，小块 CUDA 分配随机失败 | 已改为 `STRATA_ARENA_PIN_GIB=14` + `STRATA_PIN_BY_NEED=1`（按路由热度锁最热的 13.6 GiB，decode 无损）；应急顺序仍是重试 → `drop_caches` → `wsl --shutdown`（见 7.1） |
+| 30 | 0.1.81 启动即 `native experts: expert geometry is not whole blocks` | 下成了 `strata-engine-0.1.81` 主包，编译期几何不是 q4_lite（H/FF ≠ 2048/512） | 换 `strata-q4-lite-0.1.81-linux-x86_64-cuda-cuda13.tar.gz` 解压到 `/root/qwen4-engine/0.1.81/`（4.16） |
+| 31 | `STRATA_PCIE_FAST_LINK=1` 后 decode 从 112 掉到 78 | 该开关把 `pcie_frac` 从默认 0.55 直接拉到 1.00（无 `--pcie-frac` 覆盖） | 不要开；保持引擎默认 `pcie_frac 0.55`（4.16） |
 
 ### 7.1 启动期 CUDA 分配失败（同一机制三种签名）：已用 14 GiB 按需锁页处理（2026-12-13 起，12-15 定论）
 

@@ -23,7 +23,9 @@ if not STRATA or not MODELS:
 
 OUT = pathlib.Path(__file__).resolve().parent
 
-ENGINE = os.environ.get("STRATA_ENGINE_DIR") or os.path.expanduser("~/qwen4-engine/0.1.79")
+ENGINE = os.environ.get("STRATA_ENGINE_DIR") or os.path.expanduser("~/qwen4-engine/0.1.81")
+# 0.1.81 必须用 strata-q4-lite 包（shape=q4_lite）；strata-engine 主包报
+# "expert geometry is not whole blocks"（几何不是 2048/512）。
 
 # 与引擎内置数值相关的常量，其余留空走引擎默认
 COMMON_ENV = {
@@ -69,6 +71,16 @@ COMMON_ENV = {
     # 改后启动 6/6 成功（含 wsl --shutdown 冷启），256-token decode 中位 86.5 -> 87.7 tok/s。
     "STRATA_ARENA_PIN_GIB": "14",
     "STRATA_PIN_BY_NEED": "1",
+    # 2026-12-16：0.1.81 的 Blackwell 提速开关（262K 档实测，每次重启后 6~8 发）：
+    #   STRATA_PF_MXFP8=1 + STRATA_PF_OWN_CHUNK=1：9.9K token prompt 预填充
+    #     中位 ~2080 -> ~2260 tok/s（+8~9%），decode 不变。
+    #   STRATA_PREFILL_WARM=0：跳过启动时 BF16/FP16 GEMM 预热（26–70 s），
+    #     代价是前两次预填充各 +3~5 s，总启动 80~94 s -> ~64 s。
+    # 未采纳：STRATA_SM120_UNMEASURED=1（单流无收益）；STRATA_PCIE_FAST_LINK=1
+    #   （pcie_frac 到 1.00，decode −30%）。
+    "STRATA_PF_MXFP8": "1",
+    "STRATA_PF_OWN_CHUNK": "1",
+    "STRATA_PREFILL_WARM": "0",
 }
 
 # 各档只差上下文长度。KV 布局与专家缓存策略五档统一（2026-12-10 起），
