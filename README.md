@@ -180,6 +180,19 @@ Qwen4-35B-A3B 用 IQ4_XS pack 启动会直接报 `native experts: expert geometr
 
 旧版目录可以留着，`STRATA_ENGINE=$HOME/qwen4-engine/0.1.83/strata` 就能一键回滚。
 
+**serve 层（Control，与引擎分开）**：
+
+```bash
+# v0.2.36 的官方预打包（约 97 MB），自带 Python 3.12 与依赖
+curl -L -o control.tar.gz \
+  https://github.com/Niko1221/Strata/releases/download/v0.2.36/strata-control-0.1.87-linux-x86_64.tar.gz
+mkdir -p ~/qwen4-control/0.1.87 && tar xzf control.tar.gz -C ~/qwen4-control/0.1.87
+~/qwen4-control/0.1.87/bin/strata --version     # 应输出 strata 0.2.36 (build 0.1.87; ...)
+```
+
+`serve-tier.sh` 默认用 `$HOME/qwen4-control/0.1.87`（`STRATA_CONTROL_ROOT` 可覆盖）；没有这个目录时会回落到
+`$STRATA_ROOT/terminal/serve/server.py`（旧源码 checkout）。
+
 ### 4. 下载模型
 
 ```bash

@@ -10,7 +10,7 @@
 ## 0. 现状（2026-12-21）
 
 引擎 **0.1.84**（App 0.2.34；0.2.35/0.2.36 的 NVIDIA Qwen4 引擎未重建，仍用 0.2.34 的 0.1.84 包；
-2026-12-21 从 0.1.83 升上来，见 4.18），**六档**，全部实测过。
+2026-12-21 从 0.1.83 升上来，见 4.18）；serve 层 **Control 0.1.87**（v0.2.36 官方预打包，替掉 0.1.73 时代源码 checkout，见 4.19），**六档**，全部实测过。
 更新准则（2026-12-17 用户定）：新引擎在本机实测**持平或有提升就默认升级**，不必逐次确认；只有回退才停。
 2026-12-10 起改用**全池热晋**（见 4.12）：16.25 GiB 全专家常驻内存、弹性 KV、
 `--expert-cache auto`，KV 五档统一 k8v4。0.1.79 起五档都开 `STRATA_QSA_K8V4_TC=1`，
@@ -913,6 +913,34 @@ r2 起 Windows 空闲内存掉到 0.3–0.5 GB、`vmmemWSL` WS 5.3 GB / Private 
 
 **新东西未测**：`STRATA_REPEATABLE=1`（可能消掉本机的输出非确定性，官方称近零成本；待单独 A/B）。
 
+### 4.19 serve 层（Control）0.1.73 → 0.1.87（v0.2.36，2026-12-21）：官方预打包，替掉旧源码 checkout
+
+**背景**：`qwen4-strata/terminal/serve/server.py` 是 2026-12-04 的 0.1.73 时代源码 checkout（带 3 个本地补丁：
+`server.py` 两处 `q4_lite_draft_mode` 守卫、`drafting.py` 的 `q4_lite_draft_mode`、`dflash2_pack.py` 的 source 标签）。
+0.2.35/0.2.36 没给 NVIDIA Qwen4 新引擎，但 **Control 从 0.1.73 走到 0.1.87**（工具调用解析修复、Anthropic/OpenAI 端点、
+上下文超限处理、引擎修复等）。且 **`q4_lite_draft_mode` 已被上游合入**（`strata_control/drafting.py` +
+`serve/server.py` 里原样存在），本地补丁不再需要。
+
+**包**：`strata-control-0.1.87-linux-x86_64.tar.gz`（97 MB，v0.2.36，COMMIT `55396fb`，BUNDLE：`strata-control 0.1.87`、
+内置 CPython 3.12.15 + jinja2/yaml/regex/psutil/requests/numpy/PIL），解压到 `/root/qwen4-control/0.1.87/`，
+顶层即 `serve/`、`strata_control/`、`python/bin/python3`。**与引擎分开**：引擎仍是 `~/qwen4-engine/0.1.84/strata`。
+
+**改动**：
+- `qwen4-adapt/serve-tier.sh`：新增 `CTRL_ROOT="${STRATA_CONTROL_ROOT:-$HOME/qwen4-control/0.1.87}"`，
+  用 `$CTRL_ROOT/python/bin/python3 -u $CTRL_ROOT/serve/server.py`，`PYTHONPATH="$CTRL_ROOT"`（不再激活 `qwen4-config/.venv`）；
+  启动前等待循环的 pgrep 模式由 `terminal/serve/server.py` 改为 `serve/server.py`（新旧路径都匹配）。
+- `qwen4-adapt/start-*.cmd`（7 个）与 `publish/scripts/start-*.cmd`：pkill 模式同样改为 `serve/server.py`。
+- 旧 `$HOME/qwen4-strata` 原样保留，回滚：`STRATA_CONTROL_ROOT=$HOME/qwen4-strata bash serve-tier.sh 262k`。
+
+**切换实测（262K 档，同日 12:52）**：启动 62 s 就绪（`experts loaded 16.25 GiB at 2.08 GiB/s`、1537 槽、
+`pin by need 1570 ranges 13.61 GiB`、`elastic K/V 16384 of 262144`、`PCIe share 0.20`）；引擎 argv 与旧 serve 层**逐字相同**
+（`--draft-conf 0.55 --spec 6 --suffix-draft 3 --lookup-max-t 8 --prefill 2048 --conversation-cache-mib 1024`）；
+`/health` 200、Web 首页 200、`/v1/models` 200；`1+1 等于几？` 非流式 0.71 s 返回 `1 + 1 等于 2。`（34 completion token）；
+流式与 `/v1/messages`（Anthropic）均 200；3 发 256-token decode **105.6 / 106.4 / 124.3 tok/s**（0.1.84 基线区间 108–130，同档）。
+
+**注意**：`--mtp-draft-vocab` 仍指向 `/root/qwen4-strata/terminal/data/draft_vocab.bin`（profile/旧 drafting 默认路径，
+文件仍在，内容未变）；如要彻底脱离旧 checkout，可改为 `$CTRL_ROOT/data/draft_vocab.bin`（未改，避免多动）。
+
 ---
 
 ## 5. 已否决清单（带数字，避免重复尝试）
@@ -1123,6 +1151,9 @@ PLE_COMPACT PLE_COPY_STREAM PREFILL_NVFP4 ADAPT_FETCH
 | 官方 **0.1.84**（App 0.2.34；0.2.35/0.2.36 无 NVIDIA Qwen4 新包） | 必须用 `strata-q4-lite` 包（562.5 MB）；官方 RTX 5070 上 logits 与 0.2.33 逐位相同；本机 262K 对照持平（r1 decode 108.5 vs 121.6、预填充 ~2499 vs ~2204；后续轮次宿主换页两版同降）；新增 28 个 KQP_*/REPEATABLE；按更新准则升默认，见 4.18 |
 
 回滚：0.1.83（及 0.1.81 等旧目录）原样保留，`STRATA_ENGINE=$HOME/qwen4-engine/0.1.83/strata` 即可。
+
+**serve 层（Control）**：0.1.73 时代源码 checkout（`~/qwen4-strata`，带本地补丁）→ 官方 `strata-control-0.1.87`
+（v0.2.36 预打包，解压到 `~/qwen4-control/0.1.87`，见 4.19）。回滚 `STRATA_CONTROL_ROOT=$HOME/qwen4-strata`。
 
 **每次换引擎必重测 `--spec` 与 `--kv`**，两者都会反转。
 

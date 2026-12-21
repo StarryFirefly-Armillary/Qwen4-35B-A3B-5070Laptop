@@ -14,7 +14,7 @@ set "REPO=%REPO_IN_WSL%"
 if "%REPO%"=="" set "REPO=$HOME/qwen4-repo"
 
 echo Stopping any running instance ...
-wsl -d %DISTRO% -- pkill -f "terminal/serve/server.py" >nul 2>&1
+wsl -d %DISTRO% -- pkill -f "serve/server.py" >nul 2>&1
 timeout /t 2 >nul
 
 echo Starting Qwen4-35B-A3B 64K tier (context 65536, 20480 KV cells/layer in VRAM, rest pinned)
