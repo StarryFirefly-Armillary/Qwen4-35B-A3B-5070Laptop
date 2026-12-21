@@ -23,10 +23,11 @@ if not STRATA or not MODELS:
 
 OUT = pathlib.Path(__file__).resolve().parent
 
-ENGINE = os.environ.get("STRATA_ENGINE_DIR") or os.path.expanduser("~/qwen4-engine/0.1.83")
-# 0.1.81/0.1.83 必须用 strata-q4-lite 包（shape=q4_lite）；strata-engine 主包报
+ENGINE = os.environ.get("STRATA_ENGINE_DIR") or os.path.expanduser("~/qwen4-engine/0.1.84")
+# 0.1.81-0.1.84 必须用 strata-q4-lite 包（shape=q4_lite）；strata-engine 主包报
 # "expert geometry is not whole blocks"（几何不是 2048/512）。
 # 2026-12-17 0.1.81 -> 0.1.83（App 0.2.33）：实测与 0.1.81 持平，按"持平或有提升默认可更新"升级。
+# 2026-12-21 0.1.83 -> 0.1.84（App 0.2.34；0.2.35/0.2.36 的 NVIDIA Qwen4 无新包）：实测持平，同样升级。
 
 # 与引擎内置数值相关的常量，其余留空走引擎默认
 COMMON_ENV = {
