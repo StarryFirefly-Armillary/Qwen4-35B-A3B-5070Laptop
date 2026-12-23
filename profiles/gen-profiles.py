@@ -23,7 +23,13 @@ if not STRATA or not MODELS:
 
 OUT = pathlib.Path(__file__).resolve().parent
 
-ENGINE = os.environ.get("STRATA_ENGINE_DIR") or os.path.expanduser("~/qwen4-engine/0.1.84")
+# 2026-12-23 0.1.84 -> 0.1.89（App 0.2.37；0.2.38-0.2.40 无新 q4_lite 包，0.2.40 的 Control 是 0.1.92）。
+# 0.2.37 是 Qwen4 大版本（全池溢出/并发、per-arch 自动调优、22 个 sm_120 默认开关含 ADAPT_FETCH）。
+# WSL 必须 STRATA_KV_AUTO_RESIDENT=0（auto KV-spill 的 cudaHostRegister 在 WSL 失败，上游 #10942）；
+# 0.1.89 下 --vram-reserve-mib 512 会让 262K 的 auto 槽多 20 个、free 423 MiB，预填充块掉到 4096
+# （−20%），544 留 455 MiB 保住 6144。262K 实测 decode 115-129 vs 120-125、预填充 2290-2430 vs
+# 2475-2550 → 持平（3-7% 差在噪声带内），按更新准则升默认。
+ENGINE = os.environ.get("STRATA_ENGINE_DIR") or os.path.expanduser("~/qwen4-engine/0.1.89")
 # 0.1.81-0.1.84 必须用 strata-q4-lite 包（shape=q4_lite）；strata-engine 主包报
 # "expert geometry is not whole blocks"（几何不是 2048/512）。
 # 2026-12-17 0.1.81 -> 0.1.83（App 0.2.33）：实测与 0.1.81 持平，按"持平或有提升默认可更新"升级。
@@ -83,6 +89,9 @@ COMMON_ENV = {
     "STRATA_PF_MXFP8": "1",
     "STRATA_PF_OWN_CHUNK": "1",
     "STRATA_PREFILL_WARM": "0",
+    # 0.1.89 的 auto KV-spill 在 WSL 上 cudaHostRegister(mapped) 失败（issue #10942），不关会
+    # session_init failed；关掉即回落旧的 --kv-grow 弹性 KV 路径。
+    "STRATA_KV_AUTO_RESIDENT": "0",
 }
 
 # 各档只差上下文长度。KV 布局与专家缓存策略五档统一（2026-12-10 起），
@@ -169,7 +178,7 @@ def build(tier: str) -> dict:
         # §1M：1M 档的 KV 装不进显存，改用流式（整份 KV 在锁页内存、每层 20480 cells 常驻显存）。
         # --kv-grow 是"按需在显存里长"，两者互斥，1M 档只取后者。
         *(["--kv-resident", "20480"] if tier == "1m" else ["--kv-grow"]),
-        "--vram-reserve-mib", "512",
+        "--vram-reserve-mib", "544",   # 0.1.89: 512 时 262K 预填充块从 6144 掉到 4096（−20%），544 保住 6144
         # 最优草稿窗口随引擎反转：0.1.73 是 2、0.1.76 是 4、0.1.77 是 6（= 8GB Blackwell 的 draft-cap）。
         # 512K 例外：spec4 中位 59.5 对 spec6 39.4（四对四）。
         "--spec", SPEC[tier],
