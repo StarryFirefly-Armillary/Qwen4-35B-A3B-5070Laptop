@@ -953,7 +953,7 @@ r2 起 Windows 空闲内存掉到 0.3–0.5 GB、`vmmemWSL` WS 5.3 GB / Private 
 - **0.2.39**：DeepSeek-V4.1-Flash-1214，引擎 0.1.91 只发给 `strata-engine`/`dsv41`/`glimmer`/`nemochonk`
   等形状，**没有 `strata-q4-lite-0.1.91`**（feed 里 q4_lite linux-x86_64-cuda-cuda13 仍指 0.1.89）；Control 0.1.91。
 - **0.2.40**：DeepSeek 下载热修，Control **0.1.92**（`strata-control-0.1.92-linux-x86_64.tar.gz` 97,113,663 B，
-  sha256 `bf4d707d…27c5`，COMMIT `715c2c3b`）；引擎仍 0.1.91（q4_lite 0.1.89 未动）。
+  sha256 `bf4d707d…77c5`，COMMIT `715c2c3b`）；引擎仍 0.1.91（q4_lite 0.1.89 未动）。
 
 **开关集合**：0.1.89 二进制 `STRATA_*` 唯一名 1469（0.1.84 是 1311，+158）；profile 里 19 个旧 env 逐个核对
 **全部仍在**（YES）。启动日志多一行：`sm_120 BW_SMALL (Blackwell): 22 speed switches on by default
