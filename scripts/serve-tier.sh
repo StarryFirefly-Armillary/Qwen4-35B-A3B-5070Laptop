@@ -3,7 +3,7 @@
 #
 # 环境变量（都可选，括号是默认值）：
 #   STRATA_ROOT   引擎源码/构建根目录      ($HOME/qwen4-strata)
-#   STRATA_CONTROL_ROOT  Control 包目录    ($HOME/qwen4-control/0.1.92；不存在则回落 $STRATA_ROOT/terminal)
+#   STRATA_CONTROL_ROOT  Control 包目录    ($HOME/qwen4-control/0.1.94；不存在则回落 $STRATA_ROOT/terminal)
 #   MODEL_ROOT    模型根目录               ($HOME/qwen4-models)
 #   PROFILE_DIR   profile 所在目录         (<本仓库>/profiles)
 #   STRATA_API_KEY  API 密钥（必填，无默认值）
@@ -26,11 +26,11 @@ PORT="${PORT:-18086}"
 : "${STRATA_API_KEY:?请先导出 STRATA_API_KEY（本脚本不内置密钥）}"
 
 PROFILE="$PROFILE_DIR/run-${TIER}.json"
-# 0.1.89 since 2026-12-23; keep old dirs in place and pass STRATA_ENGINE to roll back
-ENGINE="${STRATA_ENGINE:-$HOME/qwen4-engine/0.1.89/strata}"
+# 0.1.94 since 2026-12-25; keep old dirs in place and pass STRATA_ENGINE to roll back
+ENGINE="${STRATA_ENGINE:-$HOME/qwen4-engine/0.1.94/strata}"
 
-# 2026-12-23: serve layer is the official Control 0.1.92 bundle (v0.2.40); fall back to the old source checkout
-CTRL_ROOT="${STRATA_CONTROL_ROOT:-$HOME/qwen4-control/0.1.92}"
+# 2026-12-25: serve layer is the official Control 0.1.94 bundle (v0.2.42); fall back to the old source checkout
+CTRL_ROOT="${STRATA_CONTROL_ROOT:-$HOME/qwen4-control/0.1.94}"
 if [ -f "$CTRL_ROOT/serve/server.py" ]; then
     SERVER="$CTRL_ROOT/serve/server.py"
     SERVE_BASE="$CTRL_ROOT"

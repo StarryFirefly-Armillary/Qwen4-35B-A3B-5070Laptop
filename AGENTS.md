@@ -7,10 +7,10 @@
 
 ---
 
-## 0. 现状（2026-12-23）
+## 0. 现状（2026-12-25）
 
-引擎 **0.1.89**（App 0.2.37；0.2.38–0.2.40 未重建 Qwen4 q4_lite 引擎，仍用 0.2.37 的 0.1.89 包；
-2026-12-23 从 0.1.84 升上来，见 4.20）；serve 层 **Control 0.1.92**（v0.2.40 官方预打包，见 4.20），**六档**。
+引擎 **0.1.94**（App 0.2.42；0.2.41 先到 0.1.93、0.2.42 再到 0.1.94；2026-12-25 从 0.1.89 升上来，
+见 4.21）；serve 层 **Control 0.1.94**（v0.2.42 官方预打包，见 4.21），**六档**。
 更新准则（2026-12-17 用户定）：新引擎在本机实测**持平或有提升就默认升级**，不必逐次确认；只有回退才停。
 2026-12-10 起改用**全池热晋**（见 4.12）：16.25 GiB 全专家常驻内存、弹性 KV、
 `--expert-cache auto`，KV 五档统一 k8v4。0.1.79 起五档都开 `STRATA_QSA_K8V4_TC=1`，
@@ -18,6 +18,7 @@
 + `STRATA_PF_OWN_CHUNK=1`（预填充 +8~9%）和 `STRATA_PREFILL_WARM=0`（启动跳过 26–70 s 预热）。
 **0.1.89 起**六档都加 `STRATA_KV_AUTO_RESIDENT=0`（WSL 上 auto KV-spill 锁页失败，必须关，见 4.20 / 坑 #32）
 并把 `--vram-reserve-mib` 512→544（保住 6144 预填充块，否则 262K 预填充掉 20%，坑 #33）。
+**0.1.94 沿用同一套 profile 参数**，262K 冷启 ABBA decode +36~44%、预填充持平（见 4.21）。
 
 | 档位 | 上下文 | KV | spec | 解码（7.5K prompt 中位） |
 | --- | ---: | --- | ---: | ---: |
@@ -1017,6 +1018,47 @@ bit-for-bit）。同 prompt 160-token（`reasoning_effort=off`）content md5：0
 `STRATA_REPEATABLE=1` 未 A/B；1M 档 reserve 544 会少约 20 个槽（867→~847，未实测）。
 **旧内容尚未改写的风险**：0.1.89 的默认开关里含 `ADAPT_FETCH`，以前"输出逐字一致"类结论只对当时的引擎成立。
 
+### 4.21 引擎 0.1.89 → 0.1.94（0.2.41 的 0.1.93 + 0.2.42）+ Control 0.1.92 → 0.1.94（2026-12-25）：decode +36~44%，预填充持平
+
+**版本**：
+- **0.2.41**（12-23 20:07）：Qwen4 引擎 **0.1.93**（先修 0.2.37–0.2.40 卡在 0.1.89 的 feed 问题 #11057）；含
+  6–16 GB 预填充崩溃修复（#10916/#11075/#11106）、笔记本 NVIDIA 混合 CPU+GPU decode +6~12%（#10852）、
+  中速 PCIe +9.3%（#11104）、hybrid P+E static slices（#11117）、统一读盘启动约 −7 s（#11036）。
+- **0.2.42**（12-24）：Qwen4 引擎 **0.1.94**、Control **0.1.94**（COMMIT `64056e7d`）；资产
+  `strata-q4-lite-0.1.94-linux-x86_64-cuda-cuda13.tar.gz`（638.1 MB，sha256 `80857f30…a12c324`）与
+  `strata-control-0.1.94-linux-x86_64.tar.gz`（97.2 MB，sha256 `15c8e34e…4c37f06`）。
+  Qwen4 相关：Loop + DFlash-2 草稿 guard（#11245）、partial-layout expert slot restore（#11210）、
+  `--vram-reserve-mib` 文档化（#11256）等。
+- 兼容性：profile 的 20 个 env 在 0.1.94 二进制逐个存在；`--help` 仍认全部参数；`#10942` 仍 open（12-24 更新），
+  WSL 继续 `STRATA_KV_AUTO_RESIDENT=0`；`--vram-reserve-mib 544` 保留。
+
+**262K 冷启 ABBA**（Control 固定 0.1.94；每臂前 `wsl --shutdown`；`pref2.py` 4 发 9.9K prompt + `speed.py` 5 发
+256-token + `qa_check.py`；冷启全部成功，ready 25–50 s）：
+
+| 轮 | 引擎 | 槽 / idle free | 预填充超级块 | 9.9K 预填充（4 发，中位） | 256-token decode（5 发，中位） |
+|---|---|---|---:|---:|---:|
+| A1 | 0.1.89 | 1502 / 531 MiB（预填充前 375） | 2×6144 → 3×4096 | 1957（1960/1953/2053/1740） | 83.9（61.8/81.0/85.5/83.9/89.6） |
+| B1 | 0.1.94 | 1510 / 613 MiB（457–581） | 2×6144 | 2342（2054/2356/2383/2329） | 121.2（91.0/116.2/121.4/121.2/125.7） |
+| B2 | 0.1.94 | 1510 / 613 MiB | 2×6144 | 2371（988/2372/2429/2369，首发冷盘） | 115.5（87.7/120.8/114.8/121.1/115.5） |
+| A2 | 0.1.89 | 1502 / 605 MiB | 2×6144 | 2371（2091/2438/2402/2340） | 84.9（71.6/82.3/84.9/88.3/92.7） |
+
+**结论**：
+- **decode：0.1.94 116–121 对 0.1.89 84–85，+36~44%（约 +40%）；四轮方向一致**。draft 接受率相近（~129–144/175–200），
+  decode 提升来自单步/验证更快，不是多接受草稿。
+- **预填充：健康态持平**（~2340–2370）。A1 发生在 ambient 显存多占 ~74 MiB 时：0.1.89 掉到 3×4096、~1957；
+  A2 恢复 2×6144 后回到 ~2371。0.1.94 两轮均保持 613 MiB idle free / 457–581 预填充前，无退化。
+- **显存余量**：0.1.94 同 544 reserve 下 auto 1510 槽（+8）、idle free 613 MiB（对 A2 605、A1 531）；自身开销比 0.1.89
+  少约 82 MiB。未改 reserve（512 未在 0.1.94 重测）。
+- `qa_check.py` 正常短问答（思考+正文）；本机 `temperature=0` 输出 md5 逐轮不同（0.1.89 与 0.1.94 都如此），
+  未做逐字对比。
+
+**Serve 层**：Control 0.1.94 自带 Python 3.12.15；`/health` 200、Web `/` 200（30,914 B）、`/v1/models` 200、
+`/v1/chat/completions` stream 200（3 events/0.39 s）、`/v1/messages` 200（含 thinking + text“收到”，0.43 s）。
+`serve-tier.sh` 默认 ENGINE/CTRL_ROOT 已改 0.1.94；旧 Control 0.1.92 与引擎 0.1.89 保留回滚。
+
+**未测**：其余五档只重生成 profile（0.1.94 / KV_AUTO_RESIDENT=0 / reserve 544）；0.1.94 下未重测 `--spec`/`--kv`；
+未测 0.1.94 去掉 `STRATA_KV_AUTO_RESIDENT=0` 是否可起（#10942 仍 open，沿用 0）。
+
 ---
 
 ## 5. 已否决清单（带数字，避免重复尝试）
@@ -1226,12 +1268,15 @@ PLE_COMPACT PLE_COPY_STREAM PREFILL_NVFP4 ADAPT_FETCH
 | 官方 **0.1.83**（App 0.2.33） | 实测与 0.1.81 持平（无收益无回退；新开关全在 RTX 30/AMD/macOS）；按 2026-12-17 更新准则默认升级，见 4.17 |
 | 官方 **0.1.84**（App 0.2.34；0.2.35/0.2.36 无 NVIDIA Qwen4 新包） | 必须用 `strata-q4-lite` 包（562.5 MB）；官方 RTX 5070 上 logits 与 0.2.33 逐位相同；本机 262K 对照持平（r1 decode 108.5 vs 121.6、预填充 ~2499 vs ~2204；后续轮次宿主换页两版同降）；新增 28 个 KQP_*/REPEATABLE；按更新准则升默认，见 4.18 |
 | 官方 **0.1.89**（App 0.2.37；0.2.38–0.2.40 无新 q4_lite 包；Control 0.1.92 随 0.2.40） | 必须用 `strata-q4-lite-0.1.89-linux-x86_64-cuda-cuda13.tar.gz`（585.7 MB，sha256 `f047c852…8c0e`）；**WSL 必须 `STRATA_KV_AUTO_RESIDENT=0`**（auto KV-spill 的 cudaHostRegister 失败，上游 #10942），且 `--vram-reserve-mib` 512→544 保住 6144 预填充块；262K 对照 decode 120–129 vs 120–125、预填充 2290–2430 vs 2475–2550（−3~7%，噪声内）→ 持平，升默认，见 4.20 |
+| 官方 **0.1.94**（App 0.2.42；0.2.41 先到 0.1.93、0.2.42 到 0.1.94；Control 0.1.94 随 0.2.42） | 必须用 `strata-q4-lite-0.1.94-linux-x86_64-cuda-cuda13.tar.gz`（638.1 MB，sha256 `80857f30…a12c324`）；配置不变（WSL 仍 `STRATA_KV_AUTO_RESIDENT=0`，`--vram-reserve-mib 544`）；262K 冷启 ABBA decode **116–121 vs 84–85（+36~44%）**，预填充健康态持平 ~2340–2370；槽 1510 / free 613（0.1.89 1502 / 605），升默认，见 4.21 |
 
-回滚：0.1.83（及 0.1.81 等旧目录）原样保留，`STRATA_ENGINE=$HOME/qwen4-engine/0.1.83/strata` 即可。
+回滚：0.1.89（及 0.1.83/0.1.84 等旧目录）原样保留，`STRATA_ENGINE=$HOME/qwen4-engine/0.1.89/strata`（并把 profile 的
+`exe`/`vision.exe` 指回 0.1.89）即可。
 
 **serve 层（Control）**：0.1.73 时代源码 checkout（`~/qwen4-strata`，带本地补丁）→ 官方 `strata-control-0.1.87`
 （v0.2.36 预打包，解压到 `~/qwen4-control/0.1.87`，见 4.19）→ 官方 **`strata-control-0.1.92`**（v0.2.40，
-解压到 `~/qwen4-control/0.1.92`，见 4.20）。回滚 `STRATA_CONTROL_ROOT=$HOME/qwen4-control/0.1.87`（或 `$HOME/qwen4-strata`）。
+解压到 `~/qwen4-control/0.1.92`，见 4.20）→ 官方 **`strata-control-0.1.94`**（v0.2.42，解压到
+`~/qwen4-control/0.1.94`，见 4.21）。回滚 `STRATA_CONTROL_ROOT=$HOME/qwen4-control/0.1.92`（或 0.1.87 / `$HOME/qwen4-strata`）。
 
 **每次换引擎必重测 `--spec` 与 `--kv`**，两者都会反转。
 
@@ -1274,6 +1319,7 @@ PLE_COMPACT PLE_COPY_STREAM PREFILL_NVFP4 ADAPT_FETCH
 | 31 | `STRATA_PCIE_FAST_LINK=1` 后 decode 从 112 掉到 78 | 该开关把 `pcie_frac` 从默认 0.55 直接拉到 1.00（无 `--pcie-frac` 覆盖） | 不要开；保持引擎默认 `pcie_frac 0.55`（4.16） |
 | 32 | 0.1.89 启动即 `session_init failed`：`KV streaming: the lazy host copy cannot pin 12.8 MiB more (to 16384 cells)` | 0.1.89 默认 auto KV-spill 要用 `cudaHostRegister(mapped)` 锁页 host KV，WSL2 下 `cudaHostGetDevicePointer != p` 失败（上游 #10942；与 `STRATA_ARENA_PIN_GIB` / 旧 env 无关） | 六档 `STRATA_KV_AUTO_RESIDENT=0`（回落 `--kv-grow`）；`STRATA_PF_FUSED=0` 保持关（8 GB 上 fused 预填充 #9949） |
 | 33 | 0.1.89 加完 #32 能起，但长 prompt 预填充 ~2000（0.1.84 是 ~2500），日志 `3 super-chunk(s) of up to 4096 ... 19902 blobs (33.9 GB)` | auto 槽 1522 只剩 423 MiB free，引擎把 6144 超级块降到 4096，流式专家 23.6→33.9 GB | `--vram-reserve-mib` 512→544（auto 给 1502 槽、free 455 MiB → 恢复 2×6144/23.5 GB）或显式 `--expert-cache 1500`（4.20） |
+| 34 | 0.1.89 在环境多占 ~74 MiB 显存时（启动 1483 槽、idle free 531 MiB）预填充掉到 3×4096 / ~1957，decode 跌到 ~84 | 0.1.89 自身显存开销比 0.1.94 大 ~82 MiB，free 低于 455 阈值就退超级块、并进入约束路径 | 升 0.1.94：1510 槽 / idle free 613 / 预填充 457–581，两轮都保持 2×6144、decode 116–121（4.21） |
 
 ### 7.1 启动期 CUDA 分配失败（同一机制三种签名）：已用 14 GiB 按需锁页处理（2026-12-13 起，12-15 定论）
 
