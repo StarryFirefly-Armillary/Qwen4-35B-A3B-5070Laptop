@@ -20,7 +20,7 @@
 | 64K | 65,536 | **127–135（中位 130）** | 5.14 万 → 81–115 | 3–5 万字文档 |
 | 128K | 131,072 | **127–135（中位 130）** | 10.3 万 → 70–77 | 中型仓库、整本长文档 |
 | 262K | 262,144 | 120 | 18.7 万 → 87 | 长篇技术文档、检索 |
-| 512K | 524,288 | 105 | 22.9 万 → **90**（实测上限约 30 万） | 超大材料一次塞入 |
+| 512K | 524,288 | 118（流式 KV） | 48.3 万 → **61** | 超大材料一次塞入 |
 | 1M | 1,048,576 | 26–64（中位 53） | 99.8 万 → **41** | 整本资料库、跨仓库审计 |
 
 > 短对话 = 5 个不同主题的 7.5K prompt、200 token 输出，同一服务连发；近满上下文 = 灌到约 44–79% 上限的
@@ -41,8 +41,12 @@
 > 前五档同口径是 2,000 tok/s / 130。换来的是 **99.77 万 token 一次读完**：预填充 868 tok/s、
 > 19 分钟出第一个字、解码仍有 41 tok/s、10 针检索 10/10。
 >
-> **512K 档的实际可用上限约 30 万 token**：29.9 万实测通过（预填充 1,867、解码 70），
-> 48.3 万时报 `the K/V cannot grow to this prompt: no VRAM is left`。要真正吃满 512K，得用 1M 档那套流式 KV。
+> **512K 档 2026-12-25 起改用流式 KV（`--kv-resident 20480`）**：k8v4 KV 整份 3.98 GiB 锁在内存、每层 20480 cells
+> 常驻显存，取代原来的 `--kv-grow`。48.3 万 token 实测通过（预填充 1,792 tok/s、TTFT 269.6 s、解码 61.2 tok/s），
+> 短对话解码 118、加载 1269 槽 / 空闲 609 MiB。旧的弹性 KV 在 48.3 万报 `the K/V cannot grow ... no VRAM is left`
+> （上限约 30 万），已弃用。代价：锁页 KV 与专家 arena 共享锁页额度，512K 档把 `STRATA_ARENA_PIN_GIB` 从 14 降到 10
+> （14 会启动失败：arena 只锁到 12.77 GiB 就被驱动拒绝、expert cache 0 槽）；灌到 48 万时 WSL 已用 25.9 / 26 GB、
+> Windows 只剩约 0.4 GB，接近上限时不要同时开重内存程序（见 AGENTS §4.22）。
 
 其他能力：
 
@@ -83,19 +87,20 @@
 | `--spec` | 6 | 6 | 6 | 6 | **4** | **4** | 草稿窗口 |
 | `--lookup-chain` | **4** | 不设 | 不设 | 不设 | 不设 | 不设 | 32K 加查表链，见 4.9 |
 | `--conversation-cache-mib` | 2048 | 1024 | 1024 | 1024 | 1024 | 1024 | 六档显式定值，见 4.10 |
-| `--kv-resident` | — | — | — | — | — | **20480** | 仅 1M：整份 KV 锁内存、每层 20480 cells 常驻显存（替代 `--kv-grow`） |
+| `--kv-resident` | — | — | — | — | **20480** | **20480** | 512K/1M：整份 KV 锁内存、每层 20480 cells 常驻显存（替代 `--kv-grow`）；512K 的 k8v4 KV 3.98 GiB、1M 的 q4_0 5.63 GiB |
+| `STRATA_ARENA_PIN_GIB` | 14 | 14 | 14 | 14 | **10** | 14 | 512K 档降为 10：3.98 GiB 锁页 KV + 10 GiB arena = 13.98 GiB 锁页总额，14 会顶爆（见 4.22） |
 | `--rope-scaling` / `--rope-scale` | — | — | — | — | — | **yarn / 4** | 仅 1M：训练上下文 262,144，1M 是它的 4 倍 |
 | `STRATA_QSA_K8V4_TC` | 1 | 1 | 1 | 1 | 1 | — | 只对 k8v4 生效；1M 用 q4_0，这条开关不起作用 |
 | `STRATA_PF_MXFP8` / `STRATA_PF_OWN_CHUNK` | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 | 0.1.81 的 Blackwell MXFP8 预填充路径：9.9K prompt 预填充 +8~9%，decode 不变 |
 | `STRATA_PREFILL_WARM` | 0 | 0 | 0 | 0 | 0 | 0 | 跳过启动时 26–70 s 的 GEMM 预热；代价是前两次预填充各 +3~5 s |
 
 > 每个值的实测依据见 [AGENTS.md 第 4 节](AGENTS.md)。
-> **不要加 `--resident-budget-gib`**；除 1M 档外**也不要加 `--kv-resident`**：两者只要出现任意一个，
+> **不要加 `--resident-budget-gib`**；除 512K/1M 档外**也不要加 `--kv-resident`**：两者只要出现任意一个，
 > 引擎就退回"部分专家补集 + 其余读盘"模式，并静默关闭 `--kv-grow`
-> （日志 `--kv-grow is off`）。实测五档 decode 因此差 9%–178%，详见 AGENTS §4.12。1M 档用的是 `--kv-resident`，
+> （日志 `--kv-grow is off`）。实测五档 decode 因此差 9%–178%，详见 AGENTS §4.12。512K/1M 档用的是 `--kv-resident`，
 > 但同样**不要**再加 `--resident-budget-gib`，否则专家退回按需读盘。
 
-其余共有：`--prefill 2048`、`--kv-grow`、`--vram-reserve-mib 512`、`--ram-keep-gib 2`、
+其余共有：`--prefill 2048`、`--vram-reserve-mib 544`、`--ram-keep-gib 2`（前四档用 `--kv-grow`，512K/1M 用 `--kv-resident`）、
 `--adapt-every 12 --adapt-swaps 64 --adapt-decay 0.90`、`--vision`、DFlash2 selector 包与 `--mtp-draft-vocab`；
 `STRATA_PREFILL_LM_TOKENS=6144`（与 `--prefill 2048` 三倍咬合，见 AGENTS §4.8）。
 32K–262K 四档另加环境变量 `STRATA_POOL_CORES=8-23`。
@@ -261,7 +266,8 @@ Windows 侧双击 `scripts\start-32k.cmd` 亦可（需先 `set STRATA_API_KEY=..
 | 128K | 102,884 | **2410–2416 tok/s** | 42.6–42.7 s | 70–77 tok/s | 5/5 |
 | 262K | 187,059 | **2295 tok/s** | 81.5 s | 87.1 tok/s | 5/5 |
 | 512K | 228,534 | **1971 tok/s** | 116.0 s | 90.4 tok/s | 5/5 |
-| 512K（上限附近） | 299,300 | 1,867 tok/s | 160.3 s | 70.1 tok/s | 10/10 |
+| 512K（流式 KV，近上限） | 483,161 | **1792 tok/s** | 269.6 s | **61.2 tok/s** | 摘要正常（旧布局 29.9 万 10/10） |
+| 512K（旧弹性 KV，上限附近） | 299,300 | 1,867 tok/s | 160.3 s | 70.1 tok/s | 10/10 |
 | **1M** | **997,760** | 868 tok/s | **1150.2 s** | **41.3 tok/s** | **10/10** |
 
 加载完成时的专家槽：32K 1613、64K 1584、128K 1523、262K 1403、512K 1162、1M 867；前五档空闲显存几乎一样
@@ -269,8 +275,9 @@ Windows 侧双击 `scripts\start-32k.cmd` 亦可（需先 `set STRATA_API_KEY=..
 KV 借走 616 槽、free 掉到 105 MiB，引擎随即关掉 layer-major 预填充路径。
 
 **两个容量墙，都在显存侧、不在模型侧**：
-- 512K 档灌到 483,328 token 时报 `the K/V cannot grow to this prompt: no VRAM is left`，29.9 万时正常。
-  所以这个档的标签是"上限 512K"，实际能用的是 30 万上下。
+- 旧 512K 档（`--kv-grow`）灌到 483,328 token 时报 `the K/V cannot grow to this prompt: no VRAM is left`，29.9 万时正常；
+  2026-12-25 起改流式 `--kv-resident 20480` 后 483,161 token 通过（预填充 1792 tok/s、解码 61.2、KV 80.4% 块读命中显存），
+  代价是 `STRATA_ARENA_PIN_GIB` 需降到 10、近上限时内存只剩 ~0.4 GB（AGENTS §4.22）。
 - 1M 档若沿用前五档的 `k8v4 + --kv-grow`，虽然能启动，但 `--max-context 1M` 会在启动时预占约 1.5 GiB
   （约为 KV 总量的 19%），专家槽从 1403 掉到 680；实测 19.8 万 token 正常、40.1 万报
   `the K/V cannot grow to this prompt: no VRAM is left`——**比 262K 档还能装的更少**。
@@ -341,8 +348,8 @@ KV 借走 616 槽、free 掉到 105 MiB，引擎随即关掉 layer-major 预填�
 ## 7. 已知限制
 
 - **8 GB 显存放不下两套**：六档互斥，切换要重启 + 30–70 秒加载
-- **512K 档实际只到约 30 万 token**：KV 涨到 3.8 GiB 时卡上腾不出显存（日志 `the K/V cannot grow to this prompt`）；
-  要真正用满 512K 以上，用 1M 档的流式 KV
+- **512K 档靠流式 KV 才能到 48 万+**：`--kv-resident 20480` + `STRATA_ARENA_PIN_GIB=10`；灌到 48.3 万时 WSL 26 GB 只剩
+  ~0.15 GB、Windows 约 0.4 GB，接近上限别同时开重内存程序；更高的上限仍用 1M 档
 - **1M 档为容量牺牲速度**：q4_0 KV + 流式，短对话解码 26–64（前五档 130）、预填充 540–901（前五档 2,000）
 - **32K 档加载后仅剩 781 MiB 显存**：再开 GPU 版视觉（约 1.1 GB）会 OOM，所以视觉走 CPU
 - **更高精度量化不可行**：`Q5_K_XL`（约 24 GB）/`Q6_K_XL`（约 27 GB）超出 26 GB 的 WSL 上限
@@ -365,7 +372,7 @@ KV 借走 616 槽、free 掉到 105 MiB，引擎随即关掉 layer-major 预填�
 | 任务管理器 GPU 占用一直 0% | CUDA 计算不计入"3D"统计，WSL 进程也看不到 | 用 `nvidia-smi` 看 |
 | 同一配置两次测出 52 和 80 | 波动 ±25%，单次 A/B 把噪声当优化 | 交替各 4 次比中位 |
 | 删了文件磁盘没变 | 安全删除钩子把它送进了回收站 | 清 `$RECYCLE.BIN` 里本项目的条目 |
-| 启动到 `almost ready` 后窗口关掉：`pinned-memory-exhausted`，或 `free graphics memory could not be read`，或建不出 stream/预填充缓冲 | 16.25 GiB arena 全量锁页后 Windows 只剩 ~1 GB 空闲，WDDM 预算塌掉，加载期小块 CUDA 分配随机被拒（三种签名同一机制） | 六档统一 `STRATA_ARENA_PIN_GIB=14` + `STRATA_PIN_BY_NEED=1`（只锁最热的 13.6 GiB，decode 无损）；应急仍按 重试 → `drop_caches` → `wsl --shutdown`（见 AGENTS §7.1） |
+| 启动到 `almost ready` 后窗口关掉：`pinned-memory-exhausted`，或 `free graphics memory could not be read`，或建不出 stream/预填充缓冲 | 16.25 GiB arena 全量锁页后 Windows 只剩 ~1 GB 空闲，WDDM 预算塌掉，加载期小块 CUDA 分配随机被拒（三种签名同一机制） | 除 512K 外五档 `STRATA_ARENA_PIN_GIB=14`（512K 为 10，见 §4.22）+ 六档 `STRATA_PIN_BY_NEED=1`（只锁最热的 13.6 GiB，decode 无损）；应急仍按 重试 → `drop_caches` → `wsl --shutdown`（见 AGENTS §7.1） |
 
 完整的 28 条见 [AGENTS.md 第 7 节](AGENTS.md)。
 

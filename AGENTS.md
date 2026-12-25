@@ -31,7 +31,8 @@
 
 **1M 是第六档，2026-12-14 加的**，布局与前五档不同（4.15）：KV 5.63 GiB 锁在内存、`--kv-resident 20480`、
 `--rope-scaling yarn --rope-scale 4`。短对话解码只有 26–64（中位 53），但 99.77 万 token 的 prompt 能一次读完，
-预填充 868 tok/s、解码 41.3、10 针 10/10。**512K 档的实际上限约 30 万 token**（4.15.2）。
+预填充 868 tok/s、解码 41.3、10 针 10/10。**512K 档 2026-12-25 起改走流式 KV**（`--kv-resident 20480` + `STRATA_ARENA_PIN_GIB=10`），
+48.3 万 token 通过（4.22）；旧的弹性 KV 上限约 30 万 token（4.15.2）。
 
 64K 与 128K 在短对话下**同档**（2026-12-10 交替三轮复测，差 0.8%，见 3.1）；早先单轮给过
 "64K 112.3 对 128K 128.3"，那个差值不成立。
@@ -1059,6 +1060,37 @@ bit-for-bit）。同 prompt 160-token（`reasoning_effort=off`）content md5：0
 **未测**：其余五档只重生成 profile（0.1.94 / KV_AUTO_RESIDENT=0 / reserve 544）；0.1.94 下未重测 `--spec`/`--kv`；
 未测 0.1.94 去掉 `STRATA_KV_AUTO_RESIDENT=0` 是否可起（#10942 仍 open，沿用 0）。
 
+### 4.22 512K 档改用流式 KV（`--kv-resident 20480`）+ arena 锁页降到 10 GiB（2026-12-25）：48.3 万 token 通过
+
+**动机**：第三方参考仓库 512K 档用 `--kv k8v4 --kv-resident 20480`（不走 `--kv-grow`）在 4070 Laptop 上跑通
+522,913 token、51 tok/s。我们 512K 档此前用弹性 `--kv-grow`，实测上限约 30 万 token（299,300 通过，483,328 报
+`the K/V cannot grow to this prompt: no VRAM is left`）。
+
+**改动**：
+- `gen-profiles.py`：512K 档参数 `--kv-grow` → `--kv-resident 20480`（与 1M 档同一套流式 KV：整份 KV 锁在内存、
+  每层 20480 cells 常驻显存）；其余参数不变（`--kv k8v4`、`--max-context 524288`、`--spec 4`、reserve 544）。
+- `TIER_ENV["512k"] = {"STRATA_ARENA_PIN_GIB": "10"}`：流式 KV 在启动时用 `cudaHostRegister` 锁 3.98 GiB host KV，
+  与专家 arena 共享锁页额度。首次用公共值 14 启动失败：日志 `pin by need: 852 ranges registered (12772 MiB ...), the driver
+  refused the next one` → `expert cache auto: 0.00 GiB free -> 0 slots` → `the embedding buffer failed`。
+  降到 10 后 arena 锁满 10.00 GiB（`583 ranges registered 10237 MiB, cap 10.0 GiB`）、总锁页 13.98 GiB，正常启动。
+
+**实测**（0.1.94 + Control 0.1.94，不同 WSL 会话冷启两次，均 45 s 就绪）：
+- 启动：`KV streaming: 20480 of 524288 cells per QSA layer in VRAM, the K/V in 3.98 GiB of pinned RAM`，
+  `expert cache 1269 slots, 2.01 GiB of VRAM`，`609 MiB of VRAM free with everything loaded`。
+- 短对话（9.9K prompt ×4 / 256-token ×5）：预填充中位 1683 tok/s、decode 中位 117.9 tok/s
+  （83.6/111.5/118.3/117.9/121.2）；短会话 decode 专家命中率 76.6%，KV 块读 99.86% 命中显存。
+- **长上下文**：prompt 483,161 tokens（763,184 字符中文长文）通过：`layer-major (layers 0..40): 483156 tokens in
+  79 super-chunk(s) of up to 6144 (463 MiB VRAM free before), 551261 expert blobs streamed (939.3 GB), 34287 resident,
+  38095 groups (38095 on the FP16 path, 0 fused)`；预填充 **1792.0 tok/s**，TTFT **269.6 s**，decode **61.2 tok/s**
+  （48 token），`finish=length`，正文正确总结了一致性哈希/副本/纠删码/LSM 主题；KV streaming 80.40% 块读命中显存
+  （251.4 MiB 走 RAM），decode 命中率 60.0%。
+- **代价/风险**：483K 时 WSL 已用 25.9 / 26 GB（avail ~150 MB，swap 用约 0.3 GB），vmmemWSL Private 32.8 GB / WS 16.95 GB，
+  Windows free 约 0.4 GB；测试通过未崩，但接近上限时不要同时开重内存程序。512K 档池仍用默认布局
+  （不加 `STRATA_POOL_CORES`，旧结论：512K 池放 E 核无差）。
+
+**未测**：500K+（524,288 满额）未测；>262,144 原生训练上下文的质量未用检索题验证（旧档也无 yarn，299K 时 10/10）；
+短对话速度只测一次会话（5 发），未与旧 512K 弹性配置做当轮 AB（旧短对话 105±，新 117.9 在区间内）；其余五档未动。
+
 ---
 
 ## 5. 已否决清单（带数字，避免重复尝试）
@@ -1320,6 +1352,7 @@ PLE_COMPACT PLE_COPY_STREAM PREFILL_NVFP4 ADAPT_FETCH
 | 32 | 0.1.89 启动即 `session_init failed`：`KV streaming: the lazy host copy cannot pin 12.8 MiB more (to 16384 cells)` | 0.1.89 默认 auto KV-spill 要用 `cudaHostRegister(mapped)` 锁页 host KV，WSL2 下 `cudaHostGetDevicePointer != p` 失败（上游 #10942；与 `STRATA_ARENA_PIN_GIB` / 旧 env 无关） | 六档 `STRATA_KV_AUTO_RESIDENT=0`（回落 `--kv-grow`）；`STRATA_PF_FUSED=0` 保持关（8 GB 上 fused 预填充 #9949） |
 | 33 | 0.1.89 加完 #32 能起，但长 prompt 预填充 ~2000（0.1.84 是 ~2500），日志 `3 super-chunk(s) of up to 4096 ... 19902 blobs (33.9 GB)` | auto 槽 1522 只剩 423 MiB free，引擎把 6144 超级块降到 4096，流式专家 23.6→33.9 GB | `--vram-reserve-mib` 512→544（auto 给 1502 槽、free 455 MiB → 恢复 2×6144/23.5 GB）或显式 `--expert-cache 1500`（4.20） |
 | 34 | 0.1.89 在环境多占 ~74 MiB 显存时（启动 1483 槽、idle free 531 MiB）预填充掉到 3×4096 / ~1957，decode 跌到 ~84 | 0.1.89 自身显存开销比 0.1.94 大 ~82 MiB，free 低于 455 阈值就退超级块、并进入约束路径 | 升 0.1.94：1510 槽 / idle free 613 / 预填充 457–581，两轮都保持 2×6144、decode 116–121（4.21） |
+| 35 | 512K 档用 `--kv-resident 20480` 后，沿用公共 `STRATA_ARENA_PIN_GIB=14` 启动失败：`pin by need ... the driver refused the next one` → `expert cache auto: 0.00 GiB free -> 0 slots` → `the embedding buffer failed` | 流式 KV 启动就 `cudaHostRegister` 锁 3.98 GiB host KV，与 arena 共享锁页额度；14 + 3.98 超出本机可行锁页量（2026-12-25 实测） | 512K 档 `STRATA_ARENA_PIN_GIB=10`（总锁页 13.98 GiB），1269 槽 / free 609 MiB，48.3 万 token 通过（4.22） |
 
 ### 7.1 启动期 CUDA 分配失败（同一机制三种签名）：已用 14 GiB 按需锁页处理（2026-12-13 起，12-15 定论）
 

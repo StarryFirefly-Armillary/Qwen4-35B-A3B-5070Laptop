@@ -155,6 +155,9 @@ TIER_ENV = {
     "64k": _CPU_POOL_ON_E,
     "128k": _CPU_POOL_ON_E,
     "262k": _CPU_POOL_ON_E,
+    # 512K 档：3.98 GiB 锁页 KV + 10 GiB arena = 13.98 GiB 锁页总额；14 GiB 会让驱动拒绝 arena 锁页、
+    # expert cache 0 槽、启动失败（embedding buffer failed）。10 GiB 下 1269 槽 / free 609 MiB。
+    "512k": {"STRATA_ARENA_PIN_GIB": "10"},
 }
 
 
@@ -177,7 +180,10 @@ def build(tier: str) -> dict:
         # 引擎会静默打印 "--kv-grow is off"，这个参数从加上就没生效过。
         # §1M：1M 档的 KV 装不进显存，改用流式（整份 KV 在锁页内存、每层 20480 cells 常驻显存）。
         # --kv-grow 是"按需在显存里长"，两者互斥，1M 档只取后者。
-        *(["--kv-resident", "20480"] if tier == "1m" else ["--kv-grow"]),
+        # §512K（2026-12-25）：512K 档的 k8v4 KV 整份 3.98 GiB，弹性 --kv-grow 在 483,328 tokens 报
+        # no VRAM；改走 --kv-resident 20480 后 483,161 tokens 通过（预填充 1792 tok/s、decode 61.2）。
+        # 锁页 KV 与 arena 共享额度，512K 档的 STRATA_ARENA_PIN_GIB 要降到 10（14 启动失败）。
+        *(["--kv-resident", "20480"] if tier in ("512k", "1m") else ["--kv-grow"]),
         "--vram-reserve-mib", "544",   # 0.1.89 起：512 会让 262K 预填充块 6144→4096（−20%）；0.1.94 下 544 给 1510 槽 / free 613
         # 最优草稿窗口随引擎反转：0.1.73 是 2、0.1.76 是 4、0.1.77 是 6（= 8GB Blackwell 的 draft-cap）。
         # 512K 例外：spec4 中位 59.5 对 spec6 39.4（四对四）。
