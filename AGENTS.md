@@ -21,15 +21,21 @@
 **0.1.94 沿用同一套 profile 参数**，262K 冷启 ABBA decode +36~44%、预填充持平（见 4.21）。
 **0.1.97 仍用同一套参数**（20 个 env 全在、`--help` 全认），262K 冷启 ABBA decode **+63%**（128.6 对 78.7）、
 9.9K 预填充持平（2280 对 2305），auto 槽 **1747**（2.77 GiB）/ free 521 MiB，仍 2×6144（见 4.23）。
+同日晚复测：六档全部正常起；`--spec`/`--draft-conf` 由 Control 自动注入 6 / 0.35（profile 不写），`--kv` 保持 k8v4；
+512K 长 prompt 473,721 token 通过（见 4.23）。
 
 | 档位 | 上下文 | KV | spec | 解码（7.5K prompt 中位） |
 | --- | ---: | --- | ---: | ---: |
-| 32K | 32,768 | k8v4 | 6 | **136** |
-| 64K | 65,536 | k8v4 | 6 | **130** |
-| 128K | 131,072 | k8v4 | 6 | **130** |
-| 262K | 262,144 | k8v4 | 6 | **120** |
-| 512K | 524,288 | k8v4 | 4 | **105** |
-| 1M | 1,048,576 | **q4_0 + 流式** | 4 | **53**（26–64） |
+| 32K | 32,768 | k8v4 | 默认 6 | **136** |
+| 64K | 65,536 | k8v4 | 默认 6 | **130** |
+| 128K | 131,072 | k8v4 | 默认 6 | **130** |
+| 262K | 262,144 | k8v4 | 默认 6 | **120** |
+| 512K | 524,288 | k8v4 | 默认 6 | **105** |
+| 1M | 1,048,576 | **q4_0 + 流式** | 默认 6 | **53**（26–64） |
+
+`--spec` / `--draft-conf` 自 Control 0.1.98 起**不写在 profile 里**：`strata_control/drafting.py::apply` 按草稿器
+自动注入（本卡 dflash2：`--spec 6 --draft-conf 0.35`），args 里写的会被覆盖；要改只能写 profile 顶层
+`"user_args"`（2026-12-30 实测 spec4/spec8/conf0.55 均不优于默认，见 4.23）。
 
 **1M 是第六档，2026-12-14 加的**，布局与前五档不同（4.15）：KV 5.63 GiB 锁在内存、`--kv-resident 20480`、
 `--rope-scaling yarn --rope-scale 4`。短对话解码只有 26–64（中位 53），但 99.77 万 token 的 prompt 能一次读完，
@@ -1132,8 +1138,47 @@ bit-for-bit）。同 prompt 160-token（`reasoning_effort=off`）content md5：0
 3.98 GiB pinned RAM`；就绪约 85 s（比 0.1.94 的 45 s 慢，原因未查）。未在 0.1.97 上复测 483K 长 prompt；
 短会话仅冒烟（首发预填充 284 tok/s 为冷页缓存，第二发 1270；decode 56–89，波动大，不用于比较）。
 
-**未测**：按"换引擎必重测"惯例的 `--spec`/`--kv` 未重测（profile 仍 spec 6 / k8v4）；其余五档只重生成 profile 未逐档测；
-`STRATA_KV_AUTO_RESIDENT=0` 去掉是否会起未测；0.1.97 新默认开关未逐项 A/B；1M 档未起过。
+**复测（2026-12-30 晚，Control 固定 0.1.98）**：
+
+- **`--spec` / `--draft-conf` 的真相**：Control 0.1.98 的 `strata_control/drafting.py::apply` 会按草稿器重写这两个参数
+  （dflash2 在本卡注入 `--spec 6 --draft-conf 0.35`），profile `args` 里原来写的 `--spec 6 --draft-conf 0.55` 都不生效；
+  只有 profile 顶层 `"user_args": [...]` 里的 `--spec` / `--draft-conf` 会被 `user_args.capture/merge` 保留。引擎启动行只打印最终值
+  （`--spec 6 --draft-conf 0.35`），server.log 有 `[strata] drafting: DFlash2 alone (--draft dflash2, --draft-conf 0.35)`；
+  args 里写的值与注入值不同时还会打印 `note: config args has --spec X, overridden to --spec Y`。已从本地/publish 的
+  `gen-profiles.py` 删掉这两个参数，六档由 Control 自动注入；要改只能写 `user_args`。
+- **`user_args` 钉值实测**（262K，3 个解码 prompt 256/512/448 token 取均值 + 2 发 9.9K 预填充（第二发换前缀避会话缓存），
+  每臂 2 次冷启交替；同配置两轮差 ~4%）：
+
+| 臂（user_args） | 实际参数 | decode 两轮 | 均值 | accept | 9.9K 预填充 |
+|---|---|---:|---:|---:|---:|
+| 默认（空） | spec 6 / conf 0.35 | 116.2 / 121.0 | **118.6** | 0.57 | 2515 / 2441 |
+| `--spec 4` | 4 / 0.35 | 112.3 / 115.9 | 114.1（−4%） | 0.56 | 2474 / 2485 |
+| `--spec 8` | 8 / 0.35 | 112.1 / 125.1 | 118.6（0%） | 0.59 | 2456 / 2487 |
+| `--draft-conf 0.55` | 6 / 0.55 | 109.8 / 116.3 | 113.0（−5%） | 0.71 | 2492 / 2399 |
+| `--spec 4 --draft-conf 0.55` | 4 / 0.55 | 113.0 / 104.5 | 108.8（−8%） | 0.69 | 2472 / 2418 |
+
+  → 保持服务端默认 **6 / 0.35**，六档都不 pin（conf 0.55 把 accept 从 0.57 拉到 0.71 但更慢：置信阈值放低后窗口被切短）。
+  同批冷启日志统一给 1802 槽 / 609 MiB（上表 ABBA 那次的 1747 / 521 是当时桌面侧显存基线不同）。
+- **`--kv` 复测**（不涉及重写，profile 改了就生效）：k8v4 保持。q4_0 三个冷启 decode 均值 132.3 / 81.3 / 121.1（含一发 47.0 异常，
+  波动大、无一致收益），9.9K 预填充 1997–2295 对 k8v4 2441–2534（−10~15%），且没有 TC prompt 路径；
+  fp8 预填充 1813（−20%）。槽：k8v4 1802 / q4_0 1826 / fp8 1777（free 609–611）。
+- **去掉 `STRATA_KV_AUTO_RESIDENT=0`**：0.1.97 能启动（43 s），但日志先报
+  `KV streaming: the lazy host copy cannot pin 12.8 MiB more (to 16384 cells)` 再
+  `lazy host pin failed; retrying eager full host pin (0.20 GiB)`；槽 1821 / 611、decode 129.0、预填充 2354（与保留组无异）。
+  保留该 env（干净启动，不走回退）。
+- **其余五档冷启 @0.1.97**（单次冷启、3 发 256-token decode 含冷首发 / 1 发 9.9K 预填充；只作启动可用性与量级参考）：
+  32K 49 s / 2012 槽 / free 613 / decode 108.8–131.8 / 预填充 2394；64K 43 s / 1981 / 613 / 117.4–139.8 / 2318；
+  128K 43 s / 1922 / 613 / 119.5–139.2 / 2364；512K 85–110 s / 1560 / 609 / 38.5–91.5 / 674；
+  1M 68 s / 1109 / 603 / 11.7–25.1 / 320（q4_0 无 TC + 冷页缓存）。六档全部正常起。
+- **512K 引擎 ABBA（0.1.97 vs 0.1.94，Control 固定 0.1.98）**：warmup + 5 发 256-token decode + 4 发 9.9K（首发冷题，后三发被会话缓存
+  命中只预热，不比较）。decode 中位 0.1.97 **106.3 / 101.4** 对 0.1.94 **111.4 / 115.5**（约 −7%，两轮同向）；首个 9.9K 预填充
+  1061 / 1026 对 978 / 1236（持平）；槽 1560 对 1269，free 都 609。**结论：512K 档在 0.1.97 没有大回归**；
+  单发测到的 674 tok/s / 65 tok/s 是冷页缓存首发的效应。
+- **512K 长 prompt @0.1.97**：760,000 字符 = **473,721 token 通过**：预填充 1555.5 tok/s、TTFT 305.3 s、decode 34.3（16 token 单发）；
+  850,000 字符（约 53.1 万 token）返回 400（超 524,288 上限）。本机这套中文模板约 **1.60 字符/token**（非 1.78）。
+  与 0.1.94 的 483,161 / 1792 / 269.6 s / 61.2 是不同 prompt 长度、不同输出长度且未做同轮 AB，不能直接当回退。
+- **未测**：0.1.97 新默认 `STRATA_*` 开关未逐项 A/B；1M 未跑长 prompt 也未与旧引擎同轮 AB；各档未做 0.1.97 近满上下文；
+  512K/1M 现在实际也是默认 spec 6（profile 原先写的 4 从未生效），未单独测其 spec；`user_args` pin kv/spec 对 512K 未测。
 
 ---
 
@@ -1345,7 +1390,7 @@ PLE_COMPACT PLE_COPY_STREAM PREFILL_NVFP4 ADAPT_FETCH
 | 官方 **0.1.84**（App 0.2.34；0.2.35/0.2.36 无 NVIDIA Qwen4 新包） | 必须用 `strata-q4-lite` 包（562.5 MB）；官方 RTX 5070 上 logits 与 0.2.33 逐位相同；本机 262K 对照持平（r1 decode 108.5 vs 121.6、预填充 ~2499 vs ~2204；后续轮次宿主换页两版同降）；新增 28 个 KQP_*/REPEATABLE；按更新准则升默认，见 4.18 |
 | 官方 **0.1.89**（App 0.2.37；0.2.38–0.2.40 无新 q4_lite 包；Control 0.1.92 随 0.2.40） | 必须用 `strata-q4-lite-0.1.89-linux-x86_64-cuda-cuda13.tar.gz`（585.7 MB，sha256 `f047c852…8c0e`）；**WSL 必须 `STRATA_KV_AUTO_RESIDENT=0`**（auto KV-spill 的 cudaHostRegister 失败，上游 #10942），且 `--vram-reserve-mib` 512→544 保住 6144 预填充块；262K 对照 decode 120–129 vs 120–125、预填充 2290–2430 vs 2475–2550（−3~7%，噪声内）→ 持平，升默认，见 4.20 |
 | 官方 **0.1.94**（App 0.2.42；0.2.41 先到 0.1.93、0.2.42 到 0.1.94；Control 0.1.94 随 0.2.42） | 必须用 `strata-q4-lite-0.1.94-linux-x86_64-cuda-cuda13.tar.gz`（638.1 MB，sha256 `80857f30…a12c324`）；配置不变（WSL 仍 `STRATA_KV_AUTO_RESIDENT=0`，`--vram-reserve-mib 544`）；262K 冷启 ABBA decode **116–121 vs 84–85（+36~44%）**，预填充健康态持平 ~2340–2370；槽 1510 / free 613（0.1.89 1502 / 605），升默认，见 4.21 |
-| 官方 **0.1.97**（App 0.2.45；0.2.43/0.44 的 0.1.95/0.1.96 是 Hy4.1/NemoChonk；0.2.46 沿用 0.1.97，Control 0.1.98 随 0.2.46） | 必须用 `strata-q4-lite-0.1.97-linux-x86_64-cuda-cuda13.tar.gz`（v0.2.45，839.8 MB，sha256 `b05784a8…f57fce`）；配置不变；262K 冷启 ABBA decode **128.6 vs 78.7（+63%）**、预填充持平（2280 vs 2305），槽 1747 / free 521（0.1.94 1510 / 613），仍 2×6144；512K 流式档可启动（1560 槽），升默认，见 4.23 |
+| 官方 **0.1.97**（App 0.2.45；0.2.43/0.44 的 0.1.95/0.1.96 是 Hy4.1/NemoChonk；0.2.46 沿用 0.1.97，Control 0.1.98 随 0.2.46） | 必须用 `strata-q4-lite-0.1.97-linux-x86_64-cuda-cuda13.tar.gz`（v0.2.45，839.8 MB，sha256 `b05784a8…f57fce`）；配置不变；262K 冷启 ABBA decode **128.6 vs 78.7（+63%）**、预填充持平（2280 vs 2305），槽 1747 / free 521（0.1.94 1510 / 613），仍 2×6144；512K 流式档可启动（1560 槽）；同日晚复测：`--spec`/`--kv` 保持 Control 默认 6/0.35 + k8v4、六档全起、512K 长 prompt 473,721 token 通过、0.1.97 vs 0.1.94 的 512K decode −7%/预填充持平，升默认，见 4.23 |
 
 回滚：0.1.94（及 0.1.89/0.1.84 等旧目录）原样保留，`STRATA_ENGINE=$HOME/qwen4-engine/0.1.94/strata`（并把 profile 的
 `exe`/`vision.exe` 指回 0.1.94）即可。
@@ -1356,7 +1401,8 @@ PLE_COMPACT PLE_COPY_STREAM PREFILL_NVFP4 ADAPT_FETCH
 `~/qwen4-control/0.1.94`，见 4.21）→ 官方 **`strata-control-0.1.98`**（v0.2.46，解压到
 `~/qwen4-control/0.1.98`，见 4.23）。回滚 `STRATA_CONTROL_ROOT=$HOME/qwen4-control/0.1.94`（或 0.1.92 / 0.1.87 / `$HOME/qwen4-strata`）。
 
-**每次换引擎必重测 `--spec` 与 `--kv`**，两者都会反转。
+**每次换引擎必重测 `--spec` 与 `--kv`**，两者都会反转。注意自 Control 0.1.98 起 `--spec`/`--draft-conf`
+由服务端 `drafting.apply` 注入，profile `args` 里写的不生效，要改用 profile 顶层 `"user_args"`（4.23）；`--kv` 仍走 args。
 
 ---
 
@@ -1399,6 +1445,8 @@ PLE_COMPACT PLE_COPY_STREAM PREFILL_NVFP4 ADAPT_FETCH
 | 33 | 0.1.89 加完 #32 能起，但长 prompt 预填充 ~2000（0.1.84 是 ~2500），日志 `3 super-chunk(s) of up to 4096 ... 19902 blobs (33.9 GB)` | auto 槽 1522 只剩 423 MiB free，引擎把 6144 超级块降到 4096，流式专家 23.6→33.9 GB | `--vram-reserve-mib` 512→544（auto 给 1502 槽、free 455 MiB → 恢复 2×6144/23.5 GB）或显式 `--expert-cache 1500`（4.20） |
 | 34 | 0.1.89 在环境多占 ~74 MiB 显存时（启动 1483 槽、idle free 531 MiB）预填充掉到 3×4096 / ~1957，decode 跌到 ~84 | 0.1.89 自身显存开销比 0.1.94 大 ~82 MiB，free 低于 455 阈值就退超级块、并进入约束路径 | 升 0.1.94：1510 槽 / idle free 613 / 预填充 457–581，两轮都保持 2×6144、decode 116–121（4.21） |
 | 35 | 512K 档用 `--kv-resident 20480` 后，沿用公共 `STRATA_ARENA_PIN_GIB=14` 启动失败：`pin by need ... the driver refused the next one` → `expert cache auto: 0.00 GiB free -> 0 slots` → `the embedding buffer failed` | 流式 KV 启动就 `cudaHostRegister` 锁 3.98 GiB host KV，与 arena 共享锁页额度；14 + 3.98 超出本机可行锁页量（2026-12-25 实测） | 512K 档 `STRATA_ARENA_PIN_GIB=10`（总锁页 13.98 GiB），1269 槽 / free 609 MiB，48.3 万 token 通过（4.22） |
+| 36 | profile 里写 `--spec 4 --draft-conf 0.55`，引擎实际命令行仍是 `--spec 6 --draft-conf 0.35` | Control 0.1.98 的 `strata_control/drafting.py::apply` 按草稿器重写这两个参数，args 里的值被覆盖；只有 profile 顶层 `"user_args"` 里的才保留（`user_args.capture/merge`） | `--spec`/`--draft-conf` 不写进 profile args，由 Control 注入（本卡 6 / 0.35）；核对最终参数看 `pgrep -af "strata --serve"` 或日志 `engine started` 行；要改用 `user_args`（4.23） |
+| 37 | `wsl --shutdown` / `--terminate` / `-l` 全部挂住（超时 rc 124），`vmmemWSL` 停在 ~0.9 GB 结束不了（拒绝访问） | 测试脚本在引擎加载期被中断，Linux 侧进程卡在驱动里，VM 关不掉 | 管理员 PowerShell `Stop-Process -Name vmmemWSL -Force`（或 `taskkill /F /PID <pid>`）即可恢复；后台测试不要在其加载窗口里中断（4.23） |
 
 ### 7.1 启动期 CUDA 分配失败（同一机制三种签名）：已用 14 GiB 按需锁页处理（2026-12-13 起，12-15 定论）
 

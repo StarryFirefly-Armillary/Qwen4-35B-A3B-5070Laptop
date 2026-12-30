@@ -118,7 +118,8 @@ TIERS = {
 KV = {t: "k8v4" for t in TIERS}
 # §1M：8 GB 显存装不下 k8v4 的 7.97 GiB KV，1M 档改用 q4_0 + 流式（见 AGENTS §4.15.1）。
 KV["1m"] = "q4_0"
-SPEC = {"32k": "6", "64k": "6", "128k": "6", "262k": "6", "512k": "4", "1m": "4"}
+# --spec / --draft-conf 不写进 args：Control 0.1.98 的 drafting.apply 自动注入本卡默认（--spec 6、--draft-conf 0.35），
+# args 里的值会被覆盖。要改只能写进 profile 顶层 "user_args"；2026-12-30 实测 spec4/spec8/conf0.55 均不优于默认（AGENTS §4.23）。
 
 # 模型训练上下文只有 262,144，超过它必须开 RoPE 缩放。1M = 4 x 262,144。
 ROPE = {"1m": ("yarn", "4")}
@@ -190,16 +191,13 @@ def build(tier: str) -> dict:
         # 锁页 KV 与 arena 共享额度，512K 档的 STRATA_ARENA_PIN_GIB 要降到 10（14 启动失败）。
         *(["--kv-resident", "20480"] if tier in ("512k", "1m") else ["--kv-grow"]),
         "--vram-reserve-mib", "544",   # 0.1.89 起：512 会让 262K 预填充块 6144→4096（−20%）；0.1.94 下 544 给 1510 槽 / free 613
-        # 最优草稿窗口随引擎反转：0.1.73 是 2、0.1.76 是 4、0.1.77 是 6（= 8GB Blackwell 的 draft-cap）。
-        # 512K 例外：spec4 中位 59.5 对 spec6 39.4（四对四）。
-        "--spec", SPEC[tier],
+        # 不写 --spec / --draft-conf：由 Control 按草稿器自动注入（本卡 6 / 0.35）。
         "--suffix-draft", "3",
         "--lookup-max-t", "8",
         *(["--lookup-chain", "4"] if tier in LOOKUP_CHAIN else []),
         "--draft-model", f"{MODELS}/dflash2-selector-q4.pack",
         # 0.1.76 的 dflash2 必须要草稿词表（0.1.73 不需要）
         "--mtp-draft-vocab", f"{STRATA}/terminal/data/draft_vocab.bin",
-        "--draft-conf", "0.55",
         "--prompt-cache-tail",
         *(["--conversation-cache-mib", CONV_CACHE[tier]] if tier in CONV_CACHE else []),
         # 只留 --ram-keep-gib，不给 --resident-budget-gib：一旦给了正数预算，引擎就走
