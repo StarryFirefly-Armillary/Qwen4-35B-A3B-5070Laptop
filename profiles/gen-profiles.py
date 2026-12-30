@@ -29,7 +29,12 @@ OUT = pathlib.Path(__file__).resolve().parent
 # （+35~42%），预填充持平（~2370）；加载后 free 613 MiB 对 605、槽 1510 对 1502，持续保持
 # 2x6144 超级块。WSL 仍必须 STRATA_KV_AUTO_RESIDENT=0（#10942 仍 open），--vram-reserve-mib 544
 # 保留（0.1.94 下给 1510 槽 / free 613），按更新准则升默认。
-ENGINE = os.environ.get("STRATA_ENGINE_DIR") or os.path.expanduser("~/qwen4-engine/0.1.94")
+# 2026-12-30：0.1.94 -> 0.1.97（App 0.2.45；0.1.95/0.1.96 是 Hy4.1/NemoChonk，q4_lite CUDA13 在 0.2.45 到 0.1.97；
+# 0.2.46 沿用 0.1.97 并升 Control 0.1.98）。资产 strata-q4-lite-0.1.97-...tar.gz 839.8 MB，sha256
+# b05784a8...f57fce；Control 0.1.98 COMMIT d339af10。本机 262K 冷启 ABBA（Control 固定 0.1.98）：
+# decode 128.6 对 0.1.94 的 78.7（+63%），9.9K 预填充持平（2280 对 2305），槽 1747 / free 521（2x6144）。
+# 512K 档流式 KV 仍正常（1560 槽）。按更新准则升 0.1.97。
+ENGINE = os.environ.get("STRATA_ENGINE_DIR") or os.path.expanduser("~/qwen4-engine/0.1.97")
 # 0.1.81-0.1.84 必须用 strata-q4-lite 包（shape=q4_lite）；strata-engine 主包报
 # "expert geometry is not whole blocks"（几何不是 2048/512）。
 # 2026-12-17 0.1.81 -> 0.1.83（App 0.2.33）：实测与 0.1.81 持平，按"持平或有提升默认可更新"升级。
