@@ -34,7 +34,14 @@ OUT = pathlib.Path(__file__).resolve().parent
 # b05784a8...f57fce；Control 0.1.98 COMMIT d339af10。本机 262K 冷启 ABBA（Control 固定 0.1.98）：
 # decode 128.6 对 0.1.94 的 78.7（+63%），9.9K 预填充持平（2280 对 2305），槽 1747 / free 521（2x6144）。
 # 512K 档流式 KV 仍正常（1560 槽）。按更新准则升 0.1.97。
-ENGINE = os.environ.get("STRATA_ENGINE_DIR") or os.path.expanduser("~/qwen4-engine/0.1.97")
+# 2026-12-31：0.1.97 -> 官方 0.1.99（App v0.2.47，引擎与 Control 同版 0.1.99）。资产
+# strata-q4-lite-0.1.99-...cuda13.tar.gz 844,527,965 B，sha256 b7141c84...16f656；Control 0.1.99 COMMIT 03bfd7fa。
+# 本机 262K 冷启 ABBA（0.1.97+Ctrl0.1.98 对 0.1.99+Ctrl0.1.99）：decode 112.0 对 113.4（−1%，噪声内）、
+# 9.9K 预填充 ~2290 对 ~2340（−2%，噪声内）、槽 1800 对 1802 / free 609–611、仍 2x6144；六档全起
+# （512K 1559 槽、1M 1107 槽）。STRATA_KV_AUTO_RESIDENT=0 仍需保留（去掉后同样走 eager pin 回退）。
+# 新 elastic GPU vision（vision.gpu=true，8 GB 可用）：首图 19.4 s、之后 ~1 s（CPU 4.66 s），默认仍 CPU。
+# 按更新准则升 0.1.99。
+ENGINE = os.environ.get("STRATA_ENGINE_DIR") or os.path.expanduser("~/qwen4-engine/0.1.99")
 # 0.1.81-0.1.84 必须用 strata-q4-lite 包（shape=q4_lite）；strata-engine 主包报
 # "expert geometry is not whole blocks"（几何不是 2048/512）。
 # 2026-12-17 0.1.81 -> 0.1.83（App 0.2.33）：实测与 0.1.81 持平，按"持平或有提升默认可更新"升级。
