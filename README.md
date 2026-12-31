@@ -136,6 +136,16 @@ autoMemoryReclaim=disabled
 sparseVhd=true
 ```
 
+进入 WSL 后再做一步（长会话 agent 必需，2026-12-31 实测，见 AGENTS §4.25）：
+
+```bash
+printf 'vm.swappiness=10\n' > /etc/sysctl.d/99-qwen4-memory.conf
+```
+
+默认 `swappiness=60` 时，26 GB 预算被 100K token 会话 + 会话缓存快照顶满后内核会把引擎的堆（~3.75 GB）
+换进 swap，同时留着几 GB 的 PLE 页缓存；预填充随之从 ~2,000 掉到 12–146 tok/s。改成 10 后 `wsl --shutdown`
+重进生效（`cat /proc/sys/vm/swappiness` 应为 10），压力下优先丢页缓存。
+
 > WSL 3.x 不识别 `[wsl2]` 段里的 `autoMemoryReclaim` / `sparseVhd`，要放到 `[experimental]`。
 > `autoMemoryReclaim` 必须关掉——否则专家内存池的页缓存会被当闲置内存回收，每轮换入都要重读磁盘。
 >
@@ -377,6 +387,9 @@ KV 借走 616 槽、free 掉到 105 MiB，引擎随即关掉 layer-major 预填�
 - **不支持 docx/pdf 直读**：接口只接受文本与图片
 - **视觉默认走 CPU**：编码占用 12 线程，那几秒内解码会略降（整次请求 ~4.7 s）；切 `vision.gpu: true` 后首图 19 s、之后 ~1 s
 - **全池热晋把内存吃满**：16.25 GiB 专家常驻 + 弹性 KV，26 GB 是底线；再抬到 27 GB 曾导致系统 OOM
+- **262K 长会话 agent 贴着上限**：≥100K token + 带图 + 会话缓存快照（>60K 后 `--conversation-cache-mib 1024`
+  装不下、`skip parking`）会把 ~3 GB 堆用起来，26 GB 里只剩不多；务必按 §4 设 `vm.swappiness=10`，
+  否则内核把引擎堆换进 swap，预填充会从 ~2,000 塌到 12–146 tok/s，客户端超时重试（AGENTS §4.25）
 
 ---
 

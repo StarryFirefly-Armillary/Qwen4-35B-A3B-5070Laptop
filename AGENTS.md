@@ -1260,6 +1260,37 @@ bit-for-bit）。同 prompt 160-token（`reasoning_effort=off`）content md5：0
   `STRATA_DF2_TREE16_CAL`、`STRATA_SUFFIX_DRAFT` 等）逐项 A/B；1M 长 prompt；`--spec`/`--kv` 在 0.1.99 上重测（暂沿用 0.1.97 结论）；
   GPU 视觉空闲 120 s 卸载后的 RELOAD 耗时；`--vram-reserve-mib` 在 0.1.99 未单独 A/B（ABBA 已证明 544 下 2×6144 正常）。
 
+### 4.25 长会话 agent 跑 262K：引擎堆被换进 swap → 预填充塌到 12–146 tok/s（2026-12-31，0.1.99）
+
+**现象**：一次真实 agent 会话（20:12–21:39，98 个请求，prompt 最高 118,884 token，13 次带图，K/V 长到 114,688 cells /
+0.88 GiB，专家槽 1800→1306）。中段起每次长预填充都触发 60 s 看门狗
+`no step finished for 60 s, but the file tier is still being read (slow storage or low RAM) (#1407)`（共 14 次），
+预填充 12–146 tok/s（健康 1,700–2,300）；末尾 8 个 93K–97.6K token 请求全部在客户端取消后 200–370 s 才停
+（`stopped in the chunk from token 26753 before layer 2 (STOP)` 用了 302.8 s），最后一次 21:39:37 以 `(cancelled)` 结束。
+**agent 断开后引擎还继续跑了数分钟**。
+
+**根因**（不是泄漏，是 26 GB 预算被长会话用穿）：
+- 262K 档刚加载完：`strata-host` RSS ~18.1 GB + `strata-vision` 1.07 GB，WSL 25.4 GiB 里只剩 ~3 GB 余量（README §4 的三处开销）。
+- 95K+ token 会话多出 ~3 GB 堆：会话缓存快照（55,720 token = 1,046 MB；再往上 1,277–1,527 MiB 超过
+  `--conversation-cache-mib 1024`，`skip parking (snapshot N MiB exceeds available budget)`；`--conversation-cache-min-free-mib`
+  默认 2560 也会拒）、层主序预填充缓冲、恢复/借用缓冲。
+- WSL `vm.swappiness=60` + 8 GB swap（`D:\WSL\swap.vhdx`）：内核把引擎 `[heap]` 2.86 GB + 其它 rw-p 段共 3.75 GB 换出
+  （`VmSwap` 3.89 GB；8 GB swap 用了 4.8–5.1 GB），同时留着 8.6 GB 的 PLE mmap 页缓存。被换出的堆里含预填充要用的缓冲
+  （22.7K token 一次要流 60 GB 专家 blob）→ 预填充变成读盘。
+- 取消只在 chunk 边界生效：6144-token 超块在 swap 状态下要几分钟才走到检查点，所以客户端关了还在跑；
+  Control 的 1.99 交错预填充还会让同一 prompt 的下一次尝试接在前缀后面重新来（8 次 cancelled 的 reused 0→22,657→32,897）。
+
+**处理**：
+- `/etc/sysctl.d/99-qwen4-memory.conf` 写 `vm.swappiness=10`（`systemd=true` 下 systemd-sysctl 开机生效，
+  `wsl --shutdown` 重进后 `cat /proc/sys/vm/swappiness` = 10）。swap 只当最后防线：有页缓存可丢时优先丢缓存
+  （README §4 量过 `--ple-io direct` 只掉 12% decode），不再换引擎堆。
+- 重进后默认 262K：`Swap used 0`、槽 1800 / free 611 MiB、9.9K 预填充 2380/2292 tok/s、256-token decode 82–95
+  （比 12-31 白天的 112–137 低，环境噪声，待复测）。
+- **没改**：`--conversation-cache-mib 1024`（>60K 的会话仍不能 park，`skip parking` 是引擎自己的保护）、
+  `STRATA_ARENA_PIN_GIB=14`、`--conversation-cache-park-gain`、`--ple-io`（mmap 换 direct 只掉 12% decode，是最后的省内存手段）。
+- 结论：这条只把「换堆 → 预填充崩 20×」变成「丢缓存 → decode 小降」；262K 上跑 ≥100K token 的 agent 会话
+  依然贴着 26 GB 上限（Windows 侧也只剩 ~0.4 GB），并发重内存程序或 1M/512K 长跑仍要避开。
+
 ---
 
 ## 5. 已否决清单（带数字，避免重复尝试）
@@ -1531,6 +1562,7 @@ PLE_COMPACT PLE_COPY_STREAM PREFILL_NVFP4 ADAPT_FETCH
 | 37 | `wsl --shutdown` / `--terminate` / `-l` 全部挂住（超时 rc 124），`vmmemWSL` 停在 ~0.9 GB 结束不了（拒绝访问） | 测试脚本在引擎加载期被中断，Linux 侧进程卡在驱动里，VM 关不掉 | 管理员 PowerShell `Stop-Process -Name vmmemWSL -Force`（或 `taskkill /F /PID <pid>`）即可恢复；后台测试不要在其加载窗口里中断（4.23） |
 | 38 | Windows 重启后 WSL 起不来：`HCS_E_SERVICE_NOT_AVAILABLE` / `未启用虚拟机平台` | 重启后 `HypervisorPresent=False`（`bcdedit` 的 `hypervisorlaunchtype` 不是 `auto`，此前一直没重启所以没暴露）；若重启后 `HypervisorPresent=True` 仍报错，则是 `vmcompute` 服务与 `vmcompute.exe` 缺失（VirtualMachinePlatform 功能未装全） | 管理员 `bcdedit /set hypervisorlaunchtype auto` 后重启；仍报错则管理员 `dism /online /enable-feature /featurename:VirtualMachinePlatform /all /norestart` 再重启（2026-12-31 两次都踩过） |
 | 39 | 0.1.99 把 profile 的 `vision.gpu` 设 `true` 后，第一张图请求要 ~19 s；不设 `gpu` 时日志仍是 `strata-vision ... on the CPU, 12 threads` | 0.1.99 的 elastic GPU 视觉在首图才加载塔 + 1024-token 预热（14.3 s），编码后立即归还显存（0 MiB）；profile 的 `vision` 段没有 `gpu` 键时 Control 仍选 CPU 读图器 | 首图 19 s 属预期，之后同进程内 ~1 s；要 GPU 读图必须在 profile 的 `vision` 段写 `"gpu": true`（4.24） |
+| 40 | 长会话 agent（~100K token、带图、98 请求）跑着跑着预填充从 ~2,000 掉到 12–146 tok/s、`no step finished for 60 s ... file tier is still being read (#1407)`、客户端取消后引擎还要跑几分钟 | WSL `vm.swappiness=60`：26 GB 预算被会话缓存快照（~1–1.5 GB）+ 堆缓冲顶满时，内核把引擎 `[heap]` 2.86 GB 等共 3.75 GB 换出到 8 GB swap，同时留着 8.6 GB PLE 页缓存；被换出的堆含预填充缓冲，60 GB 专家 blob 流式变成读盘；取消只在 chunk 边界生效（302 s） | `/etc/sysctl.d/99-qwen4-memory.conf` 写 `vm.swappiness=10` 并 `wsl --shutdown` 重进（README §4）；会话缓存/锁页/环参数不动（4.25） |
 
 ### 7.1 启动期 CUDA 分配失败（同一机制三种签名）：已用 14 GiB 按需锁页处理（2026-12-13 起，12-15 定论）
 
