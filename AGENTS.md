@@ -7,10 +7,10 @@
 
 ---
 
-## 0. 现状（2026-12-31）
+## 0. 现状（2027-01-01）
 
-引擎 **0.1.99**（App v0.2.47，引擎与 Control 同版 0.1.99；2026-12-31 从 0.1.97 升上来，见 4.24）；
-serve 层 **Control 0.1.99**（v0.2.47 官方预打包，见 4.24），**六档**。
+引擎 **0.1.100**（App v0.2.48，引擎与 Control 同版 0.1.100；2027-01-01 从 0.1.99 升上来，见 4.26）；
+serve 层 **Control 0.1.100**（v0.2.48 官方预打包，见 4.26），**六档**。
 更新准则（2026-12-17 用户定）：新引擎在本机实测**持平或有提升就默认升级**，不必逐次确认；只有回退才停。
 2026-12-10 起改用**全池热晋**（见 4.12）：16.25 GiB 全专家常驻内存、弹性 KV、
 `--expert-cache auto`，KV 五档统一 k8v4。0.1.79 起五档都开 `STRATA_QSA_K8V4_TC=1`，
@@ -28,6 +28,11 @@ serve 层 **Control 0.1.99**（v0.2.47 官方预打包，见 4.24），**六档*
 9.9K 预填充 ~2290 对 ~2340（−2%，噪声内），槽 **1800**（0.1.97 1802）/ free 609–611、仍 2×6144；六档全起（512K 1559、1M 1107 槽）。
 0.1.99 的 **elastic GPU 视觉**在 8 GB 上可用（`vision.gpu: true`：首图 19.4 s、之后 ~1 s；CPU 读图 4.66 s），默认仍 CPU；
 `STRATA_KV_AUTO_RESIDENT=0` 仍必须保留（去掉后同样走 eager pin 回退）。按持平规则升 0.1.99（见 4.24）。
+**0.1.100**：262K 短对话 ABBA decode **+4%**（125.0 对 120.1）、9.9K 预填充持平、槽 1797（0.1.99 1800）；
+但 Control 0.1.100 的 `vram_fit` 会在 8 GB 卡 ctx≥128K 自动加 `--kv-resident 20480` 关掉 `--kv-grow`
+（+1.99 GiB 锁页 RAM、97K 长 prompt decode −20%），已在 128K/262K 用 `user_args: ["--kv-resident","0"]` 钉回
+`--kv-grow`（1M 钉回原有 20480），钉死后 97K 长上下文 ABBA 与 0.1.99 持平、内存回到 0.1.99 水平。六档全起
+（32K 2007、64K 1976、128K 1917、262K 1797、512K 1555、1M 1104 槽）。按更新准则升 0.1.100（见 4.26）。
 
 | 档位 | 上下文 | KV | spec | 解码（7.5K prompt 中位） |
 | --- | ---: | --- | ---: | ---: |
@@ -1291,6 +1296,63 @@ bit-for-bit）。同 prompt 160-token（`reasoning_effort=off`）content md5：0
 - 结论：这条只把「换堆 → 预填充崩 20×」变成「丢缓存 → decode 小降」；262K 上跑 ≥100K token 的 agent 会话
   依然贴着 26 GB 上限（Windows 侧也只剩 ~0.4 GB），并发重内存程序或 1M/512K 长跑仍要避开。
 
+### 4.26 引擎 0.1.99 → 0.1.100（v0.2.48）+ Control 0.1.99 → 0.1.100（2027-01-01）：短对话 decode +4%，但 Control 的 vram_fit 自动开 KV 流式要关掉
+
+**资产**：`strata-q4-lite-0.1.100-linux-x86_64-cuda-cuda13.tar.gz` 734,287,111 B，sha256 `ae802437…a2dcea`；
+`strata-control-0.1.100-linux-x86_64.tar.gz` 97,513,460 B，sha256 `6c1d3e57…0a90f8`，COMMIT `0ad1f3d2`。
+0.1.100 有 1782 个 `STRATA_*`（0.1.99 1702）：新增 `STRATA_HC_FAST`、`STRATA_Q8X*`、`STRATA_DENSE_WIDE*`、
+`STRATA_EXPERT_WIDE*`、`STRATA_GDN_WIDE`、`STRATA_HEAD_WIDE`、`STRATA_DRAFT_*`、`STRATA_Q4_TIER_RESET`、`STRATA_CHATS*`、
+`STRATA_TP*` 等；`--help` 320→323 行（`--kv-resident` 最小窗口 20480→4096、新增 `--conversation-cache-side-prefix`）。
+引擎默认多一组 `STRATA_SM120_FILL` 类开关（本卡 36 SM：HC_FAST=3 HC_WIDE=2 HC_TRIGGER=early QSA_ATTN_FUSE
+QSA_INDEX_FUSE DENSE_WIDE DRAFT_FUSE）。profile 的 20 个 env 全在、`STRATA_KV_AUTO_RESIDENT=0`、544、k8v4 不变。
+
+**短对话 ABBA**（0.1.99+Ctrl0.1.99 对 0.1.100+Ctrl0.1.100，各 2 次冷启，3 prompt 256/512/448 + 2×9.9K）：
+
+| 臂 | 槽 / free（其中一次） | decode 均值 | 9.9K 预填充 |
+| --- | --- | ---: | ---: |
+| 0.1.99 A1/A2 | 1800 / 611、1794 / 405 | 117.2 / 123.1 | 2254·2436 / 1882·1663 |
+| 0.1.100 B1/B2（默认） | 1761 / 501、1795 / 571 | **125.0 / 125.1** | 1933·1876 / 2141·2327 |
+
+decode 均值 0.1.100 125.0 对 0.1.99 120.1（**+4%**，两轮都高）；预填充持平（2361 对 2390，噪声内）。
+
+**Control 0.1.100 新增 Qwen4 的启动 VRAM 计划（`strata_control/vram_fit.py`）**：8 GB 卡上 ctx ≥128K 会自动注入
+`--kv-resident 20480`（并把引擎的 `--kv-grow` 关掉），stdout 打 `Qwen4-... on this 8 GB card: short of GPU memory ...
+(KV window 20480 tokens in VRAM, the rest read from RAM)`；引擎日志变成 `KV streaming: 20480 of 262144 cells per QSA layer
+in VRAM, the K/V in 1.99 GiB of pinned RAM`。本机实测代价（262K）：
+
+- host 多 1.99 GiB 锁页 KV：加载后 WSL used 24.0 GB / 25.4、97K 请求后 MemAvailable 只剩 **1.4–2.0 GB**
+  （0.1.99 为 3.1–3.8 GB）；`--conversation-cache-min-free-mib` 默认 2560，长会话会话缓存会一直拒停，长 agent 会话会更快撞 swap（4.25）。
+- 97K 长 prompt（max_tokens 64，ABBA 各 2 次冷启）：decode 0.1.100 **64.8 / 56.9** 对 0.1.99 **78.6 / 76.8**（≈ −20%），
+  预填充持平（2314/2408 对 2307/2473）。读 20K 以后的 KV 走 pinned RAM 的代价大于多出来的专家槽。
+
+**处理**：profile 顶层 `"user_args": ["--kv-resident", "0"]`（`vram_fit.fit_start` 里 `kv_fixed="--kv-resident" in user_args`，
+用户值不被改；128K、262K 两档）。引擎恢复 `--kv-grow` + 弹性 K/V（日志 `elastic K/V: 16384 of 262144 cells ... 1797 slots`），
+host 内存回到 0.1.99 水平（used 22.5 GB / available 3.5 GB）。钉死后 97K 长 prompt ABBA（0.1.99 对 0.1.100+user_args）：
+decode 70.7（64.3/77.0）对 65.5（51.9/79.1）、预填充 2222 对 2257 → 持平（噪声内）。
+1M 原有 `--kv-resident 20480` 会被 fit 降到 4096，同样用 `user_args` 钉回 20480；512K 原有 20480 时 fit 判 changed=False，不用写。
+**32K/64K 不触发（ctx<128K）**，profile 无 user_args。
+
+**六档冒烟（0.1.100，各 1 次冷启，decode 为最冷的第 1 发）**：
+
+| 档 | 就绪 | 槽 / free | KV 模式 | 首发 decode | 9.9K 预填充 |
+| --- | ---: | --- | --- | ---: | ---: |
+| 32K | 68.5 s | 2007 / 607 | kv-grow | 102.9 | 1535.7（冷） |
+| 64K | 73.0 s | 1976 / 607 | kv-grow | 108.5 | 1979.2 |
+| 128K | 57.7 s | 1917 / 607 | kv-grow（user_args 0） | 92.4 | 2100.5 |
+| 262K | 62.0 s | 1797 / 603 | kv-grow（user_args 0） | 75.0 | 2132.1 |
+| 512K | 115.8 s | 1555 / 603 | kv-resident 20480（3.98 GiB pinned） | 16.4（冷） | 449.4 |
+| 1M | 98.2 s | 1104 / 599 | kv-resident 20480（5.63 GiB pinned） | 10.8（冷） | — |
+
+（对照 0.1.99：32K 2011、64K 1980、128K 1921、262K 1800、512K 1559、1M 1107，各差 1–4 槽；内存 512K/1M used 23.8/24.0 GB、available 2.2/2.1 GB。）
+
+**最终默认 262K（0.1.100 + Ctrl 0.1.100 + 最终 profile）**：引擎行 `--kv-grow --kv-resident 0 --spec 6 --draft-conf 0.35`，
+1797 槽 / 603 MiB free、elastic K/V；`/health` loaded、`/v1/models`、Web `/`、流式、`/v1/messages` 全 200；qa 1.7 s、
+256-token decode 101.7/121.6/124.0、9.9K 预填充 1724（首发热身）→2132。按更新准则升 0.1.100（短对话 +4%，
+长上下文钉死后持平）；0.1.99 保留回滚。
+
+**未测**：`--spec`/`--kv` 在 0.1.100 上的重测；0.1.100 的 512K 479K/262K 近满/1M 长 prompt 回归；
+`STRATA_Q4_TIER_RESET` 等新默认开关 A/B；`--kv-resident 0` 在 0.1.99 下回滚是否完全等价（只验证了 0.1.100 启动日志）。
+
 ---
 
 ## 5. 已否决清单（带数字，避免重复尝试）
@@ -1503,19 +1565,23 @@ PLE_COMPACT PLE_COPY_STREAM PREFILL_NVFP4 ADAPT_FETCH
 | 官方 **0.1.94**（App 0.2.42；0.2.41 先到 0.1.93、0.2.42 到 0.1.94；Control 0.1.94 随 0.2.42） | 必须用 `strata-q4-lite-0.1.94-linux-x86_64-cuda-cuda13.tar.gz`（638.1 MB，sha256 `80857f30…a12c324`）；配置不变（WSL 仍 `STRATA_KV_AUTO_RESIDENT=0`，`--vram-reserve-mib 544`）；262K 冷启 ABBA decode **116–121 vs 84–85（+36~44%）**，预填充健康态持平 ~2340–2370；槽 1510 / free 613（0.1.89 1502 / 605），升默认，见 4.21 |
 | 官方 **0.1.97**（App 0.2.45；0.2.43/0.44 的 0.1.95/0.1.96 是 Hy4.1/NemoChonk；0.2.46 沿用 0.1.97，Control 0.1.98 随 0.2.46） | 必须用 `strata-q4-lite-0.1.97-linux-x86_64-cuda-cuda13.tar.gz`（v0.2.45，839.8 MB，sha256 `b05784a8…f57fce`）；配置不变；262K 冷启 ABBA decode **128.6 vs 78.7（+63%）**、预填充持平（2280 vs 2305），槽 1747 / free 521（0.1.94 1510 / 613），仍 2×6144；512K 流式档可启动（1560 槽）；同日晚复测：`--spec`/`--kv` 保持 Control 默认 6/0.35 + k8v4、六档全起、512K 长 prompt 473,721 token 通过、0.1.97 vs 0.1.94 的 512K decode −7%/预填充持平；262K 近满 187,935 token 预填充 2510 / decode 96.5 / 5 针 5/5，512K 479,061 token 预填充 1683 对 1875（−11%）/ 10 针 10/10 且答案逐字相同，升默认，见 4.23 |
 | 官方 **0.1.99**（App v0.2.47，引擎与 Control 同版 0.1.99，COMMIT `03bfd7fa…`） | 必须用 `strata-q4-lite-0.1.99-linux-x86_64-cuda-cuda13.tar.gz`（844,527,965 B，sha256 `b7141c84…16f656`）；配置不变（`STRATA_KV_AUTO_RESIDENT=0`、`--vram-reserve-mib 544`、k8v4、Control 注入 spec 6 / 0.35）；262K 冷启 ABBA decode 112.0 对 113.4（−1%，噪声内）、9.9K 预填充 ~2290 对 ~2340（−2%，噪声内）、槽 1800 对 1802 / free 609–611、仍 2×6144；六档全起（512K 1559、1M 1107 槽）；0.1.99 新增 8 GB 卡可用的 elastic GPU 视觉（`vision.gpu: true`：首图 19.4 s、之后 ~1 s；默认仍 CPU 4.66 s）；持平升默认，见 4.24 |
+| 官方 **0.1.100**（App v0.2.48，引擎与 Control 同版 0.1.100，COMMIT `0ad1f3d2…`） | 必须用 `strata-q4-lite-0.1.100-linux-x86_64-cuda-cuda13.tar.gz`（734,287,111 B，sha256 `ae802437…a2dcea`）；**Control 0.1.100 的 vram_fit 会在 8 GB 卡 ctx≥128K 自动注入 `--kv-resident 20480` 并关掉 `--kv-grow`**（+1.99 GiB 锁页 RAM、97K 长 prompt decode −20%）→ 128K/262K 写 `user_args: ["--kv-resident","0"]` 钉回 kv-grow，1M 写 `user_args: ["--kv-resident","20480"]` 钉回原值；钉死后配置同 0.1.99；262K 短对话 ABBA decode +4%（125.0 对 120.1）、9.9K 预填充持平、槽 1797 对 1800 / free 603–611；97K 长 prompt ABBA 持平（decode 65.5 对 70.7、预填充 2257 对 2222）；六档全起（32K 2007、64K 1976、128K 1917、262K 1797、512K 1555、1M 1104）；升默认，见 4.26 |
 
-回滚：0.1.97（及 0.1.94/0.1.89/0.1.84 等旧目录）原样保留，`STRATA_ENGINE=$HOME/qwen4-engine/0.1.97/strata`（并把 profile 的
-`exe`/`vision.exe` 指回 0.1.97）即可。
+回滚：0.1.99（及 0.1.97/0.1.94/0.1.89/0.1.84 等旧目录）原样保留，`STRATA_ENGINE=$HOME/qwen4-engine/0.1.99/strata`（并把 profile 的
+`exe`/`vision.exe` 指回 0.1.99）即可。
 
 **serve 层（Control）**：0.1.73 时代源码 checkout（`~/qwen4-strata`，带本地补丁）→ 官方 `strata-control-0.1.87`
 （v0.2.36 预打包，解压到 `~/qwen4-control/0.1.87`，见 4.19）→ 官方 **`strata-control-0.1.92`**（v0.2.40，
 解压到 `~/qwen4-control/0.1.92`，见 4.20）→ 官方 **`strata-control-0.1.94`**（v0.2.42，解压到
 `~/qwen4-control/0.1.94`，见 4.21）→ 官方 **`strata-control-0.1.98`**（v0.2.46，解压到
 `~/qwen4-control/0.1.98`，见 4.23）→ 官方 **`strata-control-0.1.99`**（v0.2.47，解压到
-`~/qwen4-control/0.1.99`，见 4.24）。回滚 `STRATA_CONTROL_ROOT=$HOME/qwen4-control/0.1.98`（或 0.1.94 / 0.1.92 / 0.1.87 / `$HOME/qwen4-strata`）。
+`~/qwen4-control/0.1.99`，见 4.24）→ 官方 **`strata-control-0.1.100`**（v0.2.48，解压到
+`~/qwen4-control/0.1.100`，见 4.26）。回滚 `STRATA_CONTROL_ROOT=$HOME/qwen4-control/0.1.99`（或 0.1.98 / 0.1.94 / 0.1.92 / 0.1.87 / `$HOME/qwen4-strata`）。
 
 **每次换引擎必重测 `--spec` 与 `--kv`**，两者都会反转。注意自 Control 0.1.98 起 `--spec`/`--draft-conf`
 由服务端 `drafting.apply` 注入，profile `args` 里写的不生效，要改用 profile 顶层 `"user_args"`（4.23）；`--kv` 仍走 args。
+自 Control 0.1.100 起还多了一层：`vram_fit.fit_start` 会在 8 GB 卡 ctx≥128K 时给 args 追加 `--kv-resident 20480`
+（并关掉 `--kv-grow`）；只有写在 `user_args` 里的 `--kv-resident` 才不被改（4.26 / 坑 #41）。
 
 ---
 
@@ -1563,6 +1629,7 @@ PLE_COMPACT PLE_COPY_STREAM PREFILL_NVFP4 ADAPT_FETCH
 | 38 | Windows 重启后 WSL 起不来：`HCS_E_SERVICE_NOT_AVAILABLE` / `未启用虚拟机平台` | 重启后 `HypervisorPresent=False`（`bcdedit` 的 `hypervisorlaunchtype` 不是 `auto`，此前一直没重启所以没暴露）；若重启后 `HypervisorPresent=True` 仍报错，则是 `vmcompute` 服务与 `vmcompute.exe` 缺失（VirtualMachinePlatform 功能未装全） | 管理员 `bcdedit /set hypervisorlaunchtype auto` 后重启；仍报错则管理员 `dism /online /enable-feature /featurename:VirtualMachinePlatform /all /norestart` 再重启（2026-12-31 两次都踩过） |
 | 39 | 0.1.99 把 profile 的 `vision.gpu` 设 `true` 后，第一张图请求要 ~19 s；不设 `gpu` 时日志仍是 `strata-vision ... on the CPU, 12 threads` | 0.1.99 的 elastic GPU 视觉在首图才加载塔 + 1024-token 预热（14.3 s），编码后立即归还显存（0 MiB）；profile 的 `vision` 段没有 `gpu` 键时 Control 仍选 CPU 读图器 | 首图 19 s 属预期，之后同进程内 ~1 s；要 GPU 读图必须在 profile 的 `vision` 段写 `"gpu": true`（4.24） |
 | 40 | 长会话 agent（~100K token、带图、98 请求）跑着跑着预填充从 ~2,000 掉到 12–146 tok/s、`no step finished for 60 s ... file tier is still being read (#1407)`、客户端取消后引擎还要跑几分钟 | WSL `vm.swappiness=60`：26 GB 预算被会话缓存快照（~1–1.5 GB）+ 堆缓冲顶满时，内核把引擎 `[heap]` 2.86 GB 等共 3.75 GB 换出到 8 GB swap，同时留着 8.6 GB PLE 页缓存；被换出的堆含预填充缓冲，60 GB 专家 blob 流式变成读盘；取消只在 chunk 边界生效（302 s） | `/etc/sysctl.d/99-qwen4-memory.conf` 写 `vm.swappiness=10` 并 `wsl --shutdown` 重进（README §4）；会话缓存/锁页/环参数不动（4.25） |
+| 41 | 0.1.100 下 262K/128K 加载后 WSL `used` 多 ~1.7 GB、97K 长 prompt decode 掉 ~20%、`MemAvailable` 只剩 1.4–2.0 GB；stdout 多一行 `short of GPU memory ... (KV window 20480 tokens in VRAM, the rest read from RAM)`，引擎日志 `KV streaming: 20480 of 262144 cells ... 1.99 GiB of pinned RAM` | Control 0.1.100 的 `strata_control/vram_fit.py::fit_start` 在 8 GB 卡 ctx≥128K 时自动给 args 追加 `--kv-resident 20480` 并把 `--kv-grow` 关掉；profile `args`/`--kv-grow` 拦不住，只有 `user_args` 里的 `--kv-resident` 算"用户值"（`kv_fixed`） | 128K/262K profile 顶层 `"user_args": ["--kv-resident", "0"]` 钉回 `--kv-grow`；1M 写 `["--kv-resident","20480"]` 防止 fit 降到 4096；512K 原值 20480 时 fit 判 changed=False 不用写（4.26） |
 
 ### 7.1 启动期 CUDA 分配失败（同一机制三种签名）：已用 14 GiB 按需锁页处理（2026-12-13 起，12-15 定论）
 

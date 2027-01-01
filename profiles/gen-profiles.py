@@ -41,7 +41,15 @@ OUT = pathlib.Path(__file__).resolve().parent
 # （512K 1559 槽、1M 1107 槽）。STRATA_KV_AUTO_RESIDENT=0 仍需保留（去掉后同样走 eager pin 回退）。
 # 新 elastic GPU vision（vision.gpu=true，8 GB 可用）：首图 19.4 s、之后 ~1 s（CPU 4.66 s），默认仍 CPU。
 # 按更新准则升 0.1.99。
-ENGINE = os.environ.get("STRATA_ENGINE_DIR") or os.path.expanduser("~/qwen4-engine/0.1.99")
+# 2027-01-01：0.1.99 -> 0.1.100（App v0.2.48，引擎与 Control 同版 0.1.100）。资产
+# strata-q4-lite-0.1.100-...cuda13.tar.gz 734,287,111 B，sha256 ae802437...a2dcea；Control 0.1.100 COMMIT 0ad1f3d2。
+# 262K 短对话 ABBA（0.1.99+Ctrl0.1.99 对 0.1.100+Ctrl0.1.100）：decode 125.0 对 120.1（+4%）、9.9K 预填充持平。
+# **Control 0.1.100 的 vram_fit 会在 8 GB 卡、ctx>=128K 时自动加 --kv-resident 20480 并关掉 --kv-grow**：
+# 262K 实测 host 多 1.99 GiB 锁页 KV、长请求后 MemAvailable 只剩 1.4-2.0 GB、97K 长 prompt decode −20%。
+# 用 profile 顶层 user_args 钉 `--kv-resident 0`（128K/262K）回到 --kv-grow，长上下文 ABBA 与 0.1.99 持平
+# （97K decode 65.5 对 70.7、预填充 2257 对 2222、内存同）；1M 用 user_args 钉回原有 20480（否则被 fit 降到 4096）。
+# 按更新准则升 0.1.100。
+ENGINE = os.environ.get("STRATA_ENGINE_DIR") or os.path.expanduser("~/qwen4-engine/0.1.100")
 # 0.1.81-0.1.84 必须用 strata-q4-lite 包（shape=q4_lite）；strata-engine 主包报
 # "expert geometry is not whole blocks"（几何不是 2048/512）。
 # 2026-12-17 0.1.81 -> 0.1.83（App 0.2.33）：实测与 0.1.81 持平，按"持平或有提升默认可更新"升级。
@@ -155,6 +163,14 @@ LOOKUP_CHAIN = {"32k"}
 # 预填充与 content md5 不变（e3220366d5fb）。
 CONV_CACHE = {"32k": "2048", "64k": "1024", "128k": "1024", "262k": "1024", "512k": "1024", "1m": "1024"}
 
+# Control 0.1.100 的 vram_fit 会在 8 GB 卡、ctx>=128K 时自动注入 --kv-resident 20480（关掉 --kv-grow）；
+# user_args 是 Control 唯一"用户设定值、fit 不改"的入口（vram_fit.fit_start: kv_fixed = "--kv-resident" in user_args）。
+USER_ARGS = {
+    "128k": ["--kv-resident", "0"],
+    "262k": ["--kv-resident", "0"],
+    "1m": ["--kv-resident", "20480"],
+}
+
 # 分档专用环境变量，与 COMMON_ENV 合并（同名覆盖）
 _CPU_POOL_ON_E = {"STRATA_POOL_CORES": "8-23"}
 TIER_ENV = {
@@ -220,7 +236,7 @@ def build(tier: str) -> dict:
         *(["--rope-scaling", ROPE[tier][0], "--rope-scale", ROPE[tier][1]] if tier in ROPE else []),
         "--vision",
     ]
-    return {
+    cfg = {
         "exe": f"{ENGINE}/strata",
         "args": args,
         "gpu": [0],
@@ -244,6 +260,9 @@ def build(tier: str) -> dict:
         },
         "backend": "cuda",
     }
+    if tier in USER_ARGS:
+        cfg["user_args"] = USER_ARGS[tier]
+    return cfg
 
 
 def main() -> None:
